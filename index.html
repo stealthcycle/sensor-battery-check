@@ -201,6 +201,27 @@ button:focus-visible,input:focus-visible{outline:3px solid rgba(47,91,234,.45);o
 .mscroll{overflow-x:auto}
 .mbody a{color:var(--readout);font-weight:600}
 
+/* Bikes */
+.bikebar{display:flex;flex-wrap:wrap;align-items:center;gap:.4rem;margin-bottom:1rem}
+.bikebar .chip{display:inline-flex;align-items:center;gap:.4rem;padding:.45rem .9rem;border-radius:999px;min-height:2.4rem}
+.bikebar .chip svg{width:1.05rem;height:1.05rem;flex:none}
+.bikebar .chip .n{font-size:.72rem;font-weight:800;border-radius:999px;padding:0 .4rem;background:var(--sub);color:var(--muted)}
+.bikebar .chip.on .n{background:rgba(255,255,255,.22);color:#fff}
+.bikebar .chip.add{border-style:dashed;color:var(--muted)}
+.addbike{display:inline-flex;flex-wrap:wrap;gap:.4rem;align-items:center}
+.addbike input,.ghead input{height:2.4rem;border:1px solid var(--field);border-radius:999px;background:var(--card);padding:0 .9rem;font-size:.9rem;font-weight:600;width:14rem}
+.ghead{grid-column:1/-1;display:flex;align-items:center;flex-wrap:wrap;gap:.7rem;padding:.4rem .15rem 0}
+.ghead:not(:first-child){margin-top:.9rem;padding-top:1.1rem;border-top:1px solid var(--line)}
+.ghead>div{flex:1 1 10rem}
+.ghead h2{font-size:1.2rem;font-weight:800}
+.ghead p{font-size:.78rem;color:var(--muted)}
+.ghead .ico{width:2.5rem;height:2.5rem}.ghead .ico svg{width:1.3rem;height:1.3rem}
+.gacts{display:flex;gap:.4rem;align-items:center;flex-wrap:wrap;margin-left:auto}
+.gempty{grid-column:1/-1;font-size:.85rem;color:var(--muted);margin:0;padding:.9rem 1rem;border:1.5px dashed var(--line);border-radius:16px}
+.sensor .bikes{display:flex;align-items:center;gap:.3rem;font-size:11px;font-weight:700;color:var(--readout);margin-top:.15rem}
+.sensor .bikes svg{width:.95rem;height:.95rem;flex:none}
+@media (max-width:700px){.addbike input,.ghead input{width:100%;font-size:16px;height:2.75rem}.addbike{width:100%}.bikebar .chip{min-height:2.75rem}}
+
 /* History */
 .hist{background:var(--card);border:1px solid var(--line);border-radius:20px;padding:.6rem .9rem}
 .hist td,.hist th{white-space:nowrap}
@@ -268,6 +289,7 @@ button:focus-visible,input:focus-visible{outline:3px solid rgba(47,91,234,.45);o
     <section class="master" id="view-sensors" aria-label="My sensors">
       <div class="mhead"><span>My Sensors</span><span class="modesw" role="group" aria-label="Sort sensors"><span class="ml">Sort</span><button type="button" data-sort="battery">Battery</button><button type="button" data-sort="name">Name</button><button type="button" data-sort="kind">Type</button></span></div>
 
+      <div class="bikebar" id="bikebar" role="group" aria-label="Bikes"></div>
       <div class="warns" id="warns" role="status"></div>
 
       <div class="results" aria-live="polite">
@@ -357,6 +379,7 @@ button:focus-visible,input:focus-visible{outline:3px solid rgba(47,91,234,.45);o
         <li><strong>Wake your sensors</strong> and turn off your bike computer or training app, so each sensor is free to connect.</li>
         <li><strong>Tap Add sensor</strong> and pick a sensor from the list your browser shows. The app reads its battery and saves it.</li>
         <li><strong>Rename it</strong> by tapping its name, for example "Race bike power meter". You can change its type there too.</li>
+        <li><strong>Group by bike</strong> with + Add bike. Select a bike before adding sensors, or tap a sensor's name and tick its bikes. A heart rate strap can sit on every bike.</li>
         <li><strong>Repeat</strong> for each sensor. If one isn't listed, turn on Show all Bluetooth devices.</li>
         <li><strong>Check again any time</strong> with Check now on a sensor, or Check all. The History tab shows every reading.</li>
       </ol>
@@ -405,13 +428,19 @@ function detectKind(name,svcs){
 // ---------- State ----------
 const params=new URLSearchParams(location.search);
 const DEMO=params.has('demo'),MOCK=DEMO||params.has('mock');
-let sensors=[],readings=[],view='sensors',sortBy='battery',showAll=false,histFilter='all';
+let sensors=[],readings=[],bikes=[],bikeFilter='all',addingBike=false,editingBike=null,removingBike=null,view='sensors',sortBy='battery',showAll=false,histFilter='all';
 let editing=null,draft=null,removing=null,removeTimer=null;
 const busy=new Map(),errs=new Map(),devs=new Map();
 let BT=MOCK?mockBluetooth():navigator.bluetooth;
 let btAvailable=null,dbKind='indexeddb',persisted=null;
 try{const v=localStorage.getItem('sbc-sort');if(['battery','name','kind'].includes(v))sortBy=v}catch(e){}
 try{showAll=localStorage.getItem('sbc-all')==='1'}catch(e){}
+try{bikeFilter=localStorage.getItem('sbc-bike')||'all'}catch(e){}
+const BIKE_ICON='<circle cx="5.5" cy="16.5" r="3.5"/><circle cx="18.5" cy="16.5" r="3.5"/><path d="M5.5 16.5 9 9h7l2.5 7.5M9 9l3.5 7.5H5.5M12 6h3"/>';
+const bikeIdsOf=s=>(s.bikeIds||[]).filter(id=>bikes.some(b=>b.id===id));
+const bikeNames=s=>bikeIdsOf(s).map(id=>bikes.find(b=>b.id===id).name);
+const newId=()=>'bike-'+Date.now().toString(36)+Math.random().toString(36).slice(2,6);
+function inFilter(s){return bikeFilter==='all'?true:bikeFilter==='none'?!bikeIdsOf(s).length:bikeIdsOf(s).includes(bikeFilter)}
 
 const $=id=>document.getElementById(id);
 const esc=x=>String(x??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -425,21 +454,22 @@ const DB={
     if(DEMO||!('indexedDB' in window)){this.useMemory(DEMO?'demo':'memory');return}
     try{
       this.db=await new Promise((res,rej)=>{
-        const r=indexedDB.open('sensor-battery',1);
+        const r=indexedDB.open('sensor-battery',2);
         r.onupgradeneeded=()=>{const d=r.result;
           if(!d.objectStoreNames.contains('sensors'))d.createObjectStore('sensors',{keyPath:'id'});
+          if(!d.objectStoreNames.contains('bikes'))d.createObjectStore('bikes',{keyPath:'id'});
           if(!d.objectStoreNames.contains('readings')){const s=d.createObjectStore('readings',{keyPath:'n',autoIncrement:true});s.createIndex('sensor','sensorId')}};
         r.onsuccess=()=>res(r.result);r.onerror=()=>rej(r.error);r.onblocked=()=>rej(new Error('blocked'));
       });
     }catch(e){this.useMemory('memory')}
   },
-  useMemory(kind){dbKind=kind;this.mem={sensors:new Map(),readings:[],n:1}},
+  useMemory(kind){dbKind=kind;this.mem={sensors:new Map(),bikes:new Map(),readings:new Map(),n:1}},
   req(store,mode,fn){return new Promise((res,rej)=>{const t=this.db.transaction(store,mode),r=fn(t.objectStore(store));t.oncomplete=()=>res(r&&'result' in r?r.result:undefined);t.onerror=()=>rej(t.error);t.onabort=()=>rej(t.error)})},
-  async all(store){if(this.mem)return store==='sensors'?[...this.mem.sensors.values()].map(x=>({...x})):this.mem.readings.map(x=>({...x}));return this.req(store,'readonly',s=>s.getAll())},
-  async put(store,v){if(this.mem){if(store==='sensors')this.mem.sensors.set(v.id,{...v});else{v.n=v.n||this.mem.n++;this.mem.readings.push({...v})}return v}
+  async all(store){if(this.mem)return [...this.mem[store].values()].map(x=>JSON.parse(JSON.stringify(x)));return this.req(store,'readonly',s=>s.getAll())},
+  async put(store,v){if(this.mem){if(store==='readings')v.n=v.n||this.mem.n++;this.mem[store].set(store==='readings'?v.n:v.id,JSON.parse(JSON.stringify(v)));return v}
     const k=await this.req(store,'readwrite',s=>s.put(v));if(store==='readings')v.n=k;return v},
-  async del(store,key){if(this.mem){if(store==='sensors')this.mem.sensors.delete(key);else this.mem.readings=this.mem.readings.filter(r=>r.n!==key);return}return this.req(store,'readwrite',s=>s.delete(key))},
-  async clear(store){if(this.mem){if(store==='sensors')this.mem.sensors.clear();else this.mem.readings=[];return}return this.req(store,'readwrite',s=>s.clear())}
+  async del(store,key){if(this.mem){this.mem[store].delete(key);return}return this.req(store,'readwrite',s=>s.delete(key))},
+  async clear(store){if(this.mem){this.mem[store].clear();return}return this.req(store,'readwrite',s=>s.clear())}
 };
 
 async function requestPersist(){
@@ -536,12 +566,13 @@ async function addSensor(){
   let rec=sensors.find(x=>x.id===device.id);
   const isNew=!rec;
   if(isNew){
-    rec={id:device.id,btName:device.name||'',name:device.name||'Unnamed sensor',kind:detectKind(device.name,[]),kindSet:false,battery:null,checkedAt:null,addedAt:Date.now()};
+    rec={id:device.id,btName:device.name||'',name:device.name||'Unnamed sensor',kind:detectKind(device.name,[]),kindSet:false,battery:null,checkedAt:null,addedAt:Date.now(),
+      bikeIds:bikes.some(b=>b.id===bikeFilter)?[bikeFilter]:[]};
     sensors.push(rec);await saveSensor(rec);
   }
   view='sensors';
   await check(rec,device);
-  if(isNew)toast(`Added "${rec.name}". Tap its name to rename it.`);
+  if(isNew)toast(`Added "${rec.name}"${rec.bikeIds.length?' to '+bikes.find(b=>b.id===rec.bikeIds[0]).name:''}. Tap its name to rename it or link bikes.`);
 }
 
 function checkSaved(rec){
@@ -564,10 +595,11 @@ function checkSaved(rec){
   }).catch(e=>{if(e&&e.name==='NotFoundError'&&!/adapter/i.test(e.message||''))return;toast(errMsg(e,rec))});
 }
 
-async function checkAll(){
-  if(!sensors.length){addSensor();return}
-  const ready=sensors.filter(s=>devs.has(s.id)&&!busy.has(s.id));
-  const rest=sensors.filter(s=>!devs.has(s.id));
+async function checkAll(list){
+  list=list||sensors.filter(inFilter);
+  if(!list.length){addSensor();return}
+  const ready=list.filter(s=>devs.has(s.id)&&!busy.has(s.id));
+  const rest=list.filter(s=>!devs.has(s.id));
   if(!ready.length){
     if(rest.length){checkSaved(rest[0]);if(rest.length>1)toast(`Pick "${rest[0].name}" in the list. Tap Check now on the others after a reload.`)}
     return;
@@ -599,15 +631,18 @@ function trend(rec){
   return `${d>0?'+':''}${d}% since ${new Date(first.at).toLocaleDateString(undefined,{day:'numeric',month:'short'})}`;
 }
 
+const BIKE_SVG=`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${BIKE_ICON}</svg>`;
 function sensorCard(rec){
   const k=KINDS[rec.kind]||KINDS.other,lvl=levelOf(rec.battery),b=busy.get(rec.id),err=errs.get(rec.id);
   const sub=[k.label,rec.btName&&rec.btName!==rec.name?rec.btName:''].filter(Boolean).join(' · ');
-  if(editing===rec.id){
+  const bn=bikeNames(rec);
+  if(editing===rec.id&&!sensorCard.editShown){sensorCard.editShown=true;
     return `<div class="card sensor" data-id="${esc(rec.id)}" data-level="${lvl}">
       <div class="hrow"><div class="ico" style="--kc:${k.color}" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">${k.icon}</svg></div><div><h2>Rename sensor</h2><p>${esc(rec.btName||'No Bluetooth name')}</p></div></div>
       <div class="edit">
         <input type="text" id="edit-name" maxlength="40" value="${esc(draft.name)}" aria-label="Sensor name" placeholder="e.g. Race bike power meter">
         <div><p class="chip-title">Type</p><div class="chips" id="edit-kind">${KIND_ORDER.map(x=>`<button type="button" class="chip${x===draft.kind?' on':''}" data-kind="${x}" aria-pressed="${x===draft.kind}">${esc(KINDS[x].label)}</button>`).join('')}</div></div>
+        <div><p class="chip-title">Bikes</p>${bikes.length?`<div class="chips" id="edit-bikes">${bikes.map(b=>{const on=draft.bikeIds.includes(b.id);return `<button type="button" class="chip${on?' on':''}" data-bike="${esc(b.id)}" aria-pressed="${on}">${on?'✓ ':''}${esc(b.name)}</button>`}).join('')}</div><p class="hint" style="margin-top:.35rem">Pick every bike this sensor is used on, for example a heart rate strap on all of them.</p>`:'<p class="hint">Add a bike with + Add bike above to group your sensors.</p>'}</div>
         <div class="cardacts"><button type="button" class="pill primary" data-act="save">Save</button><button type="button" class="pill" data-act="cancel">Cancel</button></div>
       </div></div>`;
   }
@@ -615,7 +650,7 @@ function sensorCard(rec){
   const tr=trend(rec);
   return `<div class="card sensor" data-id="${esc(rec.id)}" data-level="${lvl}">
     <div class="hrow"><div class="ico" style="--kc:${k.color}" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">${k.icon}</svg></div>
-      <div><h2><button type="button" class="name" data-act="rename" title="Rename">${esc(rec.name)}</button></h2><p>${esc(sub)}</p></div>
+      <div><h2><button type="button" class="name" data-act="rename" title="Rename">${esc(rec.name)}</button></h2><p>${esc(sub)}</p>${bn.length?`<p class="bikes">${BIKE_SVG}${esc(bn.join(', '))}</p>`:''}</div>
       <button type="button" class="iconbtn" data-act="rename" aria-label="Rename ${esc(rec.name)}"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20h4L19 9l-4-4L4 16z"/><path d="M13.5 6.5l4 4"/></svg></button></div>
     <div class="batt">${rec.battery==null
       ?`<div class="bv none">${rec.checkedAt||rec.seenAt?'No battery reading':'Not checked yet'}</div>`
@@ -630,6 +665,27 @@ function sensorCard(rec){
   </div>`;
 }
 
+function groups(){
+  const list=sorted();
+  if(bikeFilter==='none')return [{bike:null,title:null,items:list.filter(s=>!bikeIdsOf(s).length)}];
+  if(bikeFilter!=='all'){const b=bikes.find(x=>x.id===bikeFilter);return [{bike:b,title:b.name,items:list.filter(s=>bikeIdsOf(s).includes(b.id))}]}
+  if(!bikes.length)return [{bike:null,title:null,items:list}];
+  const g=bikes.map(b=>({bike:b,title:b.name,items:list.filter(s=>bikeIdsOf(s).includes(b.id))}));
+  const loose=list.filter(s=>!bikeIdsOf(s).length);
+  if(loose.length)g.push({bike:null,title:'Not on a bike',items:loose});
+  return g;
+}
+function groupHead(g){
+  if(!g.title)return '';
+  const b=g.bike,read=g.items.filter(s=>s.battery!=null),lo=read.length?Math.min(...read.map(s=>s.battery)):null;
+  const sum=g.items.length?`${g.items.length} sensor${g.items.length===1?'':'s'}${lo!=null?` · lowest <b style="color:${levelColor(lo)}">${lo}%</b>`:''}`:'No sensors yet';
+  if(b&&editingBike===b.id)return `<div class="ghead" data-bike-id="${esc(b.id)}"><span class="ico" style="--kc:#2F5BEA" aria-hidden="true">${BIKE_SVG}</span>
+    <input type="text" id="bike-rename" maxlength="30" value="${esc(b.name)}" aria-label="Bike name"><span class="gacts"><button type="button" class="pill primary" data-bact="rename-save">Save</button><button type="button" class="pill" data-bact="rename-cancel">Cancel</button></span></div>`;
+  return `<div class="ghead"${b?` data-bike-id="${esc(b.id)}"`:''}><span class="ico" style="--kc:${b?'#2F5BEA':'#5D6783'}" aria-hidden="true">${BIKE_SVG}</span>
+    <div><h2>${esc(g.title)}</h2><p>${sum}</p></div>
+    <span class="gacts">${g.items.length?`<button type="button" class="pill" data-bact="check">Check bike</button>`:''}${b?`<button type="button" class="iconbtn" data-bact="rename" aria-label="Rename ${esc(b.name)}"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20h4L19 9l-4-4L4 16z"/><path d="M13.5 6.5l4 4"/></svg></button><button type="button" class="pill${removingBike===b.id?' danger':''}" data-bact="remove">${removingBike===b.id?'Tap again to remove bike':'Remove bike'}</button>`:''}</span></div>`;
+}
+
 function render(){
   document.querySelectorAll('nav.tabs button').forEach(b=>b.setAttribute('aria-selected',String(b.dataset.view===view)));
   $('view-sensors').hidden=view!=='sensors';$('view-history').hidden=view!=='history';
@@ -641,22 +697,36 @@ function render(){
   const w=[];const p=bleProblem();if(p)w.push(p);
   if(DEMO)w.push(['info','Demo mode: these sensors are simulated and nothing is saved. <a href="./">Leave the demo</a>.']);
   else if(dbKind==='memory')w.push(['warn','This browser won\'t let the page use its database (private browsing?), so sensors are only kept until you close the tab.']);
-  for(const s of sensors)if(s.battery!=null&&s.battery<=LOW)w.push(['danger',`${esc(s.name)} is at ${s.battery}%. Charge it or change its battery before your next ride.`]);
-  const stale=sensors.filter(s=>s.checkedAt&&Date.now()-s.checkedAt>STALE_DAYS*86400000);
+  for(const s of sensors)if(s.battery!=null&&s.battery<=LOW&&inFilter(s)){const bn=bikeNames(s);w.push(['danger',`${esc(s.name)}${bn.length?' ('+esc(bn.join(', '))+')':''} is at ${s.battery}%. Charge it or change its battery before your next ride.`])}
+  const stale=sensors.filter(s=>inFilter(s)&&s.checkedAt&&Date.now()-s.checkedAt>STALE_DAYS*86400000);
   if(stale.length)w.push(['warn',`Not checked for over ${STALE_DAYS} days: ${stale.map(s=>esc(s.name)).join(', ')}.`]);
   $('warns').innerHTML=w.map(([l,m])=>`<div class="warn${l==='danger'?' danger':l==='info'?' info':''}">${m}</div>`).join('');
 
+  // Bike bar
+  if(bikeFilter!=='all'&&bikeFilter!=='none'&&!bikes.some(b=>b.id===bikeFilter))bikeFilter='all';
+  const loose=sensors.filter(s=>!bikeIdsOf(s).length).length;
+  if(bikeFilter==='none'&&!loose)bikeFilter='all';
+  const chip=(id,label,n,icon)=>`<button type="button" class="chip${bikeFilter===id?' on':''}" data-bf="${esc(id)}" aria-pressed="${bikeFilter===id}">${icon?BIKE_SVG:''}${esc(label)} <span class="n">${n}</span></button>`;
+  $('bikebar').innerHTML=chip('all','All sensors',sensors.length)+bikes.map(b=>chip(b.id,b.name,sensors.filter(s=>bikeIdsOf(s).includes(b.id)).length,true)).join('')
+    +(bikes.length&&loose?chip('none','Not on a bike',loose):'')
+    +(addingBike?`<span class="addbike"><input type="text" id="bike-name" maxlength="30" placeholder="Bike name, e.g. Road bike" aria-label="Bike name"><button type="button" class="pill primary" data-bact="add-save">Add</button><button type="button" class="pill" data-bact="add-cancel">Cancel</button></span>`
+      :`<button type="button" class="chip add" data-bact="add">+ Add bike</button>`);
+  if(addingBike&&document.activeElement?.id!=='bike-name'&&!render.bikeFocused){$('bike-name').focus();render.bikeFocused=true}
+  const scope=sensors.filter(inFilter);
+  const scopeName=bikeFilter==='all'?'':bikeFilter==='none'?'Not on a bike':bikes.find(b=>b.id===bikeFilter).name;
+  $('btn-check-all').textContent=bikeFilter==='all'?'Check all':`Check ${scopeName.length>18?'this bike':scopeName}`;
+
   // KPIs
-  const read=sensors.filter(s=>s.battery!=null);
-  $('k-count').textContent=sensors.length;
-  $('k-count-s').textContent=sensors.length?`${read.length} with a battery reading`:'None saved yet';
+  const read=scope.filter(s=>s.battery!=null);
+  $('k-count').textContent=scope.length;
+  $('k-count-s').textContent=scope.length?`${read.length} with a battery reading`:sensors.length?'None on this bike':'None saved yet';
   if(read.length){const lo=read.reduce((a,b)=>b.battery<a.battery?b:a);$('k-low').textContent=lo.battery;$('k-low-s').textContent=lo.name;
     document.querySelector('[data-kpi=lowest]').style.setProperty('--k',lo.battery<=LOW?'#DC2626':lo.battery<=MID?'#D98A00':'')}
   else{$('k-low').textContent='–';$('k-low-s').textContent='No readings yet';document.querySelector('[data-kpi=lowest]').style.removeProperty('--k')}
   const need=read.filter(s=>s.battery<=LOW);
   $('k-charge').textContent=need.length;$('k-charge-s').textContent=need.length?need.map(s=>s.name).join(', '):`All above ${LOW}%`;
   if(!read.length)$('k-charge-s').textContent=`At or below ${LOW}%`;
-  const last=Math.max(0,...sensors.map(s=>s.checkedAt||0));
+  const last=Math.max(0,...scope.map(s=>s.checkedAt||0));
   $('k-last').textContent=last?shortAgo(last):'–';$('k-last-s').textContent=last?fmtDate(last):'Not checked yet';
 
   // Cards
@@ -668,7 +738,10 @@ function render(){
       <h2>No sensors yet</h2><p>Wake a sensor up (wear the strap, spin the wheel, switch the radar on), make sure your bike computer isn't connected to it, then tap Add sensor.</p>
       <div class="cardacts" style="justify-content:center"><button type="button" class="pill primary" data-act="add">Add sensor</button>${DEMO?'':'<a class="pill" href="?demo">Try the demo</a>'}</div></div>`;
   }else{
-    cards.innerHTML=sorted().map(sensorCard).join('')+`<button type="button" class="card addcard" data-act="add"><span class="ico" style="--kc:#2F5BEA" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg></span>Add another sensor</button>`;
+    sensorCard.editShown=false;
+    cards.innerHTML=groups().map(g=>groupHead(g)+(g.items.length?g.items.map(sensorCard).join('')
+      :`<p class="gempty">No sensors on this bike yet. Tap a sensor's name to link it to this bike, or select this bike and tap Add sensor.</p>`)).join('')
+      +`<button type="button" class="card addcard" data-act="add"><span class="ico" style="--kc:#2F5BEA" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg></span>${bikes.some(b=>b.id===bikeFilter)?'Add a sensor to '+esc(bikes.find(b=>b.id===bikeFilter).name):'Add another sensor'}</button>`;
   }
   if(editing&&$('edit-name')&&(focusEdit||!render.focused)){const el=$('edit-name');el.focus();if(caret!=null)el.setSelectionRange(caret,caret);else el.select();render.focused=true}
   $('btn-check-all').disabled=!sensors.length;$('btn-copy').disabled=!sensors.length;$('btn-export').disabled=!sensors.length;
@@ -703,13 +776,13 @@ let tt;function toast(m){const t=$('toast');t.textContent=m;t.classList.add('sho
 document.querySelectorAll('nav.tabs button').forEach(b=>b.addEventListener('click',()=>{view=b.dataset.view;render()}));
 document.querySelectorAll('[data-sort]').forEach(b=>b.addEventListener('click',()=>{sortBy=b.dataset.sort;try{localStorage.setItem('sbc-sort',sortBy)}catch(e){}render()}));
 $('btn-add').addEventListener('click',addSensor);
-$('btn-check-all').addEventListener('click',checkAll);
+$('btn-check-all').addEventListener('click',()=>checkAll());
 $('btn-all-devices').addEventListener('click',()=>{showAll=!showAll;try{localStorage.setItem('sbc-all',showAll?'1':'0')}catch(e){}render();toast(showAll?'Add sensor now lists every Bluetooth device nearby':'Add sensor lists cycling sensors only')});
 
 async function saveEdit(rec){
   const name=draft.name.trim().slice(0,40)||rec.btName||'Unnamed sensor',kind=draft.kind;
   if(kind!==rec.kind)rec.kindSet=true;
-  rec.name=name;rec.kind=kind;editing=null;draft=null;render.focused=false;
+  rec.name=name;rec.kind=kind;rec.bikeIds=[...draft.bikeIds];editing=null;draft=null;render.focused=false;
   await saveSensor(rec);render();toast(`Saved "${name}"`);
 }
 
@@ -717,13 +790,17 @@ $('cards').addEventListener('click',async e=>{
   const a=e.target.closest('[data-act]');
   const kc=e.target.closest('[data-kind]');
   if(kc&&draft){draft.kind=kc.dataset.kind;render();return}
+  const bc=e.target.closest('[data-bike]');
+  if(bc&&draft){const id=bc.dataset.bike;draft.bikeIds=draft.bikeIds.includes(id)?draft.bikeIds.filter(x=>x!==id):[...draft.bikeIds,id];render();return}
+  const ba=e.target.closest('[data-bact]');
+  if(ba){bikeAction(ba.dataset.bact,ba.closest('.ghead'));return}
   if(!a)return;
   const act=a.dataset.act;
   if(act==='add'){addSensor();return}
   const card=a.closest('.sensor');if(!card)return;
   const rec=sensors.find(s=>s.id===card.dataset.id);if(!rec)return;
   if(act==='check')checkSaved(rec);
-  else if(act==='rename'){editing=rec.id;draft={name:rec.name,kind:rec.kind};render.focused=false;removing=null;render()}
+  else if(act==='rename'){editing=rec.id;draft={name:rec.name,kind:rec.kind,bikeIds:bikeIdsOf(rec)};render.focused=false;removing=null;render()}
   else if(act==='cancel'){editing=null;draft=null;render()}
   else if(act==='save')saveEdit(rec);
   else if(act==='remove'){
@@ -736,7 +813,36 @@ $('cards').addEventListener('click',async e=>{
     render();toast(`Removed "${rec.name}"`);
   }
 });
+async function bikeAction(act,head){
+  const b=head&&bikes.find(x=>x.id===head.dataset.bikeId);
+  if(act==='add'){addingBike=true;render.bikeFocused=false;render();return}
+  if(act==='add-cancel'){addingBike=false;render();return}
+  if(act==='add-save'){
+    const name=($('bike-name').value||'').trim().slice(0,30);if(!name){$('bike-name').focus();return}
+    const bike={id:newId(),name,addedAt:Date.now()};bikes.push(bike);await DB.put('bikes',bike);requestPersist();
+    addingBike=false;bikeFilter=bike.id;try{localStorage.setItem('sbc-bike',bikeFilter)}catch(e){}
+    render();toast(`Added "${name}". Add sensors now, or tap a sensor's name to link it.`);return}
+  if(act==='check'){
+    const g=groups().find(x=>head&&(x.bike?x.bike.id===head.dataset.bikeId:!head.dataset.bikeId));
+    if(g)checkAll(g.items);return}
+  if(!b)return;
+  if(act==='rename'){editingBike=b.id;render();const i=$('bike-rename');if(i){i.focus();i.select()}return}
+  if(act==='rename-cancel'){editingBike=null;render();return}
+  if(act==='rename-save'){const name=($('bike-rename').value||'').trim().slice(0,30);if(name){b.name=name;await DB.put('bikes',b)}editingBike=null;render();return}
+  if(act==='remove'){
+    if(removingBike!==b.id){removingBike=b.id;clearTimeout(removeTimer);removeTimer=setTimeout(()=>{removingBike=null;render()},4000);render();return}
+    removingBike=null;bikes=bikes.filter(x=>x!==b);await DB.del('bikes',b.id);
+    for(const s of sensors)if((s.bikeIds||[]).includes(b.id)){s.bikeIds=s.bikeIds.filter(x=>x!==b.id);await DB.put('sensors',s)}
+    if(bikeFilter===b.id)bikeFilter='all';render();toast(`Removed "${b.name}". Its sensors are kept.`)}
+}
+$('bikebar').addEventListener('click',e=>{
+  const c=e.target.closest('[data-bf]');
+  if(c){bikeFilter=c.dataset.bf;try{localStorage.setItem('sbc-bike',bikeFilter)}catch(e){}render();return}
+  const a=e.target.closest('[data-bact]');if(a)bikeAction(a.dataset.bact,null);
+});
+$('bikebar').addEventListener('keydown',e=>{if(e.target.id!=='bike-name')return;if(e.key==='Enter'){e.preventDefault();bikeAction('add-save')}if(e.key==='Escape'){addingBike=false;render()}});
 $('cards').addEventListener('keydown',e=>{
+  if(e.target.id==='bike-rename'){const h=e.target.closest('.ghead');if(e.key==='Enter'){e.preventDefault();bikeAction('rename-save',h)}if(e.key==='Escape'){editingBike=null;render()}return}
   if(e.target.id!=='edit-name')return;
   const rec=sensors.find(s=>s.id===editing);
   if(e.key==='Enter'&&rec){e.preventDefault();saveEdit(rec)}
@@ -754,12 +860,13 @@ $('btn-clear-hist').addEventListener('click',async()=>{
 });
 
 $('btn-copy').addEventListener('click',async()=>{
-  const lines=sorted().map(s=>`${s.name} (${(KINDS[s.kind]||KINDS.other).label}): ${s.battery==null?'no reading':s.battery+'%'}${s.checkedAt?`, checked ${ago(s.checkedAt)}`:''}`);
-  try{await navigator.clipboard.writeText('Sensor batteries\n'+lines.join('\n'));toast('Report copied')}catch(e){toast('Copy not allowed here')}
+  const line=s=>`${s.name} (${(KINDS[s.kind]||KINDS.other).label}): ${s.battery==null?'no reading':s.battery+'%'}${s.checkedAt?`, checked ${ago(s.checkedAt)}`:''}`;
+  const txt=groups().map(g=>(g.title?g.title+'\n':'')+g.items.map(s=>(g.title?'  ':'')+line(s)).join('\n')).filter(Boolean).join('\n\n');
+  try{await navigator.clipboard.writeText('Sensor batteries\n\n'+txt);toast('Report copied')}catch(e){toast('Copy not allowed here')}
 });
 
 $('btn-export').addEventListener('click',()=>{
-  const data={app:'sensor-battery-check',version:1,exportedAt:new Date().toISOString(),sensors,readings:readings.map(({n,...r})=>r)};
+  const data={app:'sensor-battery-check',version:2,exportedAt:new Date().toISOString(),bikes,sensors,readings:readings.map(({n,...r})=>r)};
   const url=URL.createObjectURL(new Blob([JSON.stringify(data,null,2)],{type:'application/json'}));
   const a=document.createElement('a');a.href=url;a.download=`sensor-batteries-${new Date().toISOString().slice(0,10)}.json`;
   document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),2000);toast('Backup downloaded');
@@ -771,13 +878,18 @@ $('file-import').addEventListener('change',async e=>{
     const d=JSON.parse(await f.text());
     if(!d||d.app!=='sensor-battery-check'||!Array.isArray(d.sensors))throw new Error('format');
     let added=0,newR=0;
+    for(const b of (Array.isArray(d.bikes)?d.bikes:[])){
+      if(!b||typeof b.id!=='string'||bikes.some(x=>x.id===b.id))continue;
+      const nb={id:b.id,name:String(b.name||'Bike').slice(0,30),addedAt:Number.isFinite(b.addedAt)?b.addedAt:Date.now()};bikes.push(nb);await DB.put('bikes',nb);
+    }
     for(const s of d.sensors){
       if(!s||typeof s.id!=='string')continue;
       const clean={id:s.id,btName:String(s.btName||''),name:String(s.name||s.btName||'Unnamed sensor').slice(0,40),kind:KINDS[s.kind]?s.kind:'other',kindSet:!!s.kindSet,
         battery:Number.isFinite(s.battery)?s.battery:null,checkedAt:Number.isFinite(s.checkedAt)?s.checkedAt:null,seenAt:Number.isFinite(s.seenAt)?s.seenAt:null,addedAt:Number.isFinite(s.addedAt)?s.addedAt:Date.now(),
+        bikeIds:Array.isArray(s.bikeIds)?s.bikeIds.filter(x=>typeof x==='string'):[],
         maker:s.maker?String(s.maker).slice(0,40):undefined,model:s.model?String(s.model).slice(0,40):undefined,firmware:s.firmware?String(s.firmware).slice(0,40):undefined};
       const cur=sensors.find(x=>x.id===clean.id);
-      if(cur){if((clean.checkedAt||0)>(cur.checkedAt||0))Object.assign(cur,{battery:clean.battery,checkedAt:clean.checkedAt});await DB.put('sensors',cur)}
+      if(cur){if((clean.checkedAt||0)>(cur.checkedAt||0))Object.assign(cur,{battery:clean.battery,checkedAt:clean.checkedAt});cur.bikeIds=[...new Set([...(cur.bikeIds||[]),...clean.bikeIds])];await DB.put('sensors',cur)}
       else{sensors.push(clean);await DB.put('sensors',clean);added++}
     }
     const have=new Set(readings.map(r=>r.sensorId+'|'+r.at));
@@ -797,7 +909,7 @@ $('pop-close').addEventListener('click',()=>pop.classList.remove('show'));
 pop.addEventListener('click',e=>{if(e.target===pop)pop.classList.remove('show')});
 document.addEventListener('keydown',e=>{if(e.key==='Escape')pop.classList.remove('show')});
 try{$('foot-year').textContent=new Date().getFullYear()}catch(e){}
-setInterval(()=>{if(!editing&&!document.hidden)render()},60000);
+setInterval(()=>{if(!editing&&!editingBike&&!addingBike&&!document.hidden)render()},60000);
 
 // ---------- Simulated sensors for the demo ----------
 function mockBluetooth(){
@@ -832,7 +944,7 @@ function mockBluetooth(){
 (async()=>{
   themeLbl();
   await DB.open();
-  try{sensors=await DB.all('sensors');readings=await DB.all('readings')}catch(e){sensors=[];readings=[]}
+  try{sensors=await DB.all('sensors');readings=await DB.all('readings');bikes=(await DB.all('bikes')).sort((a,b)=>a.addedAt-b.addedAt)}catch(e){sensors=[];readings=[];bikes=[]}
   if(BT&&BT.getAvailability){try{btAvailable=await BT.getAvailability()}catch(e){}}
   if(BT&&BT.addEventListener)try{BT.addEventListener('availabilitychanged',e=>{btAvailable=e.value;render()})}catch(e){}
   await loadPermitted();
