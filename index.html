@@ -201,6 +201,13 @@ button:focus-visible,input:focus-visible{outline:3px solid rgba(47,91,234,.45);o
 .mscroll{overflow-x:auto}
 .mbody a{color:var(--readout);font-weight:600}
 
+.status.old{color:var(--mid);font-weight:700}
+.status .when{font-weight:500;color:var(--muted)}
+.sensor.is-old .bv{opacity:.6}
+.reconn{font-weight:600}
+.pill.inline{min-height:1.9rem;padding:.1rem .8rem;margin-left:.2rem;vertical-align:middle}
+.warn button.link{margin-left:.3rem}
+
 /* Bikes */
 .bikebar{display:flex;flex-wrap:wrap;align-items:center;gap:.4rem;margin-bottom:1rem}
 .bikebar .chip{display:inline-flex;align-items:center;gap:.4rem;padding:.45rem .9rem;border-radius:999px;min-height:2.4rem}
@@ -296,7 +303,7 @@ button:focus-visible,input:focus-visible{outline:3px solid rgba(47,91,234,.45);o
         <div data-kpi="count"><div class="kl">Sensors</div><div class="kv"><span id="k-count">0</span></div><div class="ks" id="k-count-s">None saved yet</div></div>
         <div data-kpi="lowest"><div class="kl">Lowest battery</div><div class="kv"><span id="k-low">–</span><small>%</small></div><div class="ks" id="k-low-s">No readings yet</div></div>
         <div data-kpi="charge"><div class="kl">Need charging</div><div class="kv"><span id="k-charge">0</span></div><div class="ks" id="k-charge-s">At or below 20%</div></div>
-        <div data-kpi="last"><div class="kl">Last check</div><div class="kv"><span id="k-last">–</span></div><div class="ks" id="k-last-s">Not checked yet</div></div>
+        <div data-kpi="last"><div class="kl">Oldest reading</div><div class="kv"><span id="k-last">–</span></div><div class="ks" id="k-last-s">Not checked yet</div></div>
       </div>
 
       <div class="cards" id="cards"></div>
@@ -305,6 +312,7 @@ button:focus-visible,input:focus-visible{outline:3px solid rgba(47,91,234,.45);o
         <button type="button" class="pill primary" id="btn-add"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>Add sensor</button>
         <button type="button" class="pill" id="btn-check-all">Check all</button>
         <button type="button" class="pill toggle" id="btn-all-devices" aria-pressed="false" title="Show every Bluetooth device nearby, not only known cycling sensors"><span class="box" aria-hidden="true"></span>Show all Bluetooth devices</button>
+        <span class="modesw" role="group" aria-label="Charge alert level"><span class="ml">Alert at</span><button type="button" data-low="10">10%</button><button type="button" data-low="20">20%</button><button type="button" data-low="30">30%</button></span>
         <span class="spacer"></span>
         <button type="button" class="pill" id="btn-copy">Copy report</button>
         <button type="button" class="pill" id="btn-export">Export backup</button>
@@ -328,23 +336,33 @@ button:focus-visible,input:focus-visible{outline:3px solid rgba(47,91,234,.45);o
           <h3>What the app reads</h3>
           <p>Most Bluetooth sensors carry the standard Bluetooth <strong>Battery Service</strong>, which reports the charge as a percentage. The app connects to the sensor for a few seconds, reads that value plus the maker, model and firmware if the sensor shares them, then disconnects so your bike computer can use the sensor again.</p>
           <h3>Why you pick each sensor once</h3>
-          <p>For privacy, browsers don't let a web page scan in the background. Tapping <strong>Add sensor</strong> opens your browser's own Bluetooth list; pick a sensor there and it's saved. After that, <strong>Check now</strong> finds it again by name. On Chrome with remembered permissions it reconnects without the list.</p>
+          <p>For privacy, browsers don't let a web page scan in the background. Tapping <strong>Add sensor</strong> opens your browser's own Bluetooth list; pick a sensor there and it's saved.</p>
+          <h3>Checking again</h3>
+          <p>Each sensor card says how it will reconnect. <strong>✓ Reconnects directly</strong> means your browser remembered it, so Check now and Check all connect without asking. Otherwise (after a reload, on most browsers today) Check now opens the Bluetooth list filtered to that one sensor and you tap it. Browsers only open that list after a tap, so Check all reads the sensors it can reach directly, then shows a <strong>Pick</strong> button for each of the rest, one tap per sensor. When it's done it tells you which sensors were read, which couldn't connect, and which don't share a battery level.</p>
+          <h3>Timeouts</h3>
+          <p>The app waits up to 20 seconds for a sensor to answer, tries once more if it doesn't, then reports the failure on that sensor's card with the time it happened.</p>
         </div>
         <div>
           <h3>If a sensor doesn't show up</h3>
           <p><strong>Wake it up:</strong> wet and wear the heart rate strap, spin the wheel or crank, switch the radar on, or shift a gear for Di2. <strong>Free it up:</strong> most sensors accept only one Bluetooth connection at a time, so turn off your bike computer or close Zwift, Wahoo or Garmin apps first. <strong>Still missing?</strong> Turn on Show all Bluetooth devices. Sensors that only use ANT+ can't be reached from a browser.</p>
+          <h3>Old readings</h3>
+          <p>A battery level is only as fresh as the last check. Readings older than 7 days are dimmed and flagged on their card, listed in a warning, and the <strong>Oldest reading</strong> tile turns amber, so an old number never looks current before a ride.</p>
+          <h3>Charge alert</h3>
+          <p>Sensors at or below your alert level (10, 20 or 30%, default 20%) are flagged for charging. Coin-cell sensors often drop quickly near the end, so 30% suits them. Di2's main battery usually lasts a good while at 20%, but charge before a long ride.</p>
           <h3>Where your sensors are stored</h3>
-          <p>Your sensors, names and every reading are kept in a database inside this browser (IndexedDB), and the app asks the browser to keep it permanently. Clearing site data deletes it, and it doesn't sync between devices, so use <strong>Export backup</strong> to keep a copy or move it to another phone or computer.</p>
+          <p>Your sensors, names and every reading are kept in a database inside this browser (IndexedDB), and the app asks the browser to keep it permanently. Clearing site data deletes it, and it doesn't sync between devices, so use <strong>Export backup</strong>: it downloads a JSON file with your bikes, sensors, names and readings. <strong>Import backup</strong> on another phone or computer merges that file in, without removing anything already there.</p>
+          <h3>Install it</h3>
+          <p>In Chrome, open the menu and choose Add to Home screen (or Install app). It then opens like an app and shows your saved readings offline. Checking sensors needs Bluetooth, not internet.</p>
         </div>
         <div class="full">
           <h3>Sensor support</h3>
           <div class="mscroll"><table class="mtable"><thead><tr><th>Sensor</th><th>Battery</th><th>Notes</th></tr></thead><tbody>
             <tr><td>Heart rate straps and armbands</td><td class="yes">Yes</td><td>Wahoo TICKR, Polar H9 / H10 / Verity, Garmin HRM-Pro and HRM-Dual, Coospo and most others.</td></tr>
             <tr><td>Speed and cadence sensors</td><td class="yes">Yes</td><td>Bluetooth models from Wahoo, Garmin, Magene, Coospo and others.</td></tr>
-            <tr><td>Power meters</td><td class="some">Most</td><td>Pedals and crank meters usually report battery. Dual-sided meters show the side that connects.</td></tr>
+            <tr><td>Power meters</td><td class="some">Most</td><td>Pedals and crank meters usually report battery. Dual-sided meters (Assioma DUO, Garmin Rally and others) usually report only the main side, and the app can't tell which side it is. Check the other side in the maker's app.</td></tr>
             <tr><td>Garmin Varia radar</td><td class="some">Most</td><td>Bluetooth models (RTL515, RTL516, RCT715, RVR315). ANT+-only models such as the RTL510 can't be reached.</td></tr>
             <tr><td>Shimano Di2</td><td class="some">12-speed</td><td>12-speed Di2 shows one system battery (the main battery), not the shifter coin cells. 11-speed Di2 needs the EW-WU111 wireless unit.</td></tr>
-            <tr><td>SRAM AXS</td><td class="no">Rarely</td><td>AXS uses its own protocol. Check battery in the SRAM AXS app.</td></tr>
+            <tr><td>SRAM AXS</td><td class="no">No</td><td>Listed because people ask: AXS derailleurs and shifters don't share the standard Bluetooth battery level that this app reads. Their batteries show in the SRAM AXS app and on AXS-compatible bike computers.</td></tr>
             <tr><td>Smart trainers</td><td class="no">No</td><td>Mains powered, so there's no battery to read.</td></tr>
           </tbody></table></div>
         </div>
@@ -353,7 +371,7 @@ button:focus-visible,input:focus-visible{outline:3px solid rgba(47,91,234,.45);o
           <div class="mscroll"><table class="mtable"><thead><tr><th>Device</th><th>Works in</th></tr></thead><tbody>
             <tr><td>Android</td><td>Chrome, Edge, Samsung Internet, Opera</td></tr>
             <tr><td>Windows, Mac, ChromeOS, Linux</td><td>Chrome, Edge, Opera</td></tr>
-            <tr><td>iPhone and iPad</td><td>Not Safari or Chrome. Use the free <a href="https://apps.apple.com/app/bluefy-web-ble-browser/id1492822055" target="_blank" rel="noopener">Bluefy</a> browser app.</td></tr>
+            <tr><td>iPhone and iPad</td><td>Only after you install a separate browser app. Safari, Chrome and Edge on iOS can't use Bluetooth from a web page. The free third-party <a href="https://apps.apple.com/app/bluefy-web-ble-browser/id1492822055" target="_blank" rel="noopener">Bluefy</a> app can; open this page inside it. Its support depends on that app, not on this site.</td></tr>
             <tr><td>Firefox, Safari on Mac</td><td>Not supported</td></tr>
           </tbody></table></div>
           <p class="split-note">The page must be opened over https (or from localhost) for Bluetooth to work.</p>
@@ -368,6 +386,7 @@ button:focus-visible,input:focus-visible{outline:3px solid rgba(47,91,234,.45);o
     <p>&copy; <span id="foot-year">2026</span> stealthcycle &middot; Sensor Battery Check</p>
     <p>Uses the standard Bluetooth Battery Service through Web Bluetooth.</p>
     <p>Battery percentages come from each sensor and some report in steps (for example 20% at a time).</p>
+    <p><a href="https://github.com/stealthcycle/sensor-battery-check/issues" target="_blank" rel="noopener">Report a problem or suggest a sensor</a></p>
   </footer>
 </div>
 
@@ -384,7 +403,7 @@ button:focus-visible,input:focus-visible{outline:3px solid rgba(47,91,234,.45);o
         <li><strong>Check again any time</strong> with Check now on a sensor, or Check all. The History tab shows every reading.</li>
       </ol>
       <p class="howto-h">Works with</p>
-      <p class="muted">Chrome or Edge on Android, Windows, Mac and ChromeOS. On iPhone and iPad use the Bluefy browser app. Details and sensor support are under "How it works" below the sensors.</p>
+      <p class="muted">Chrome or Edge on Android, Windows, Mac and ChromeOS. iPhone and iPad need a separate app installed first: Safari can't use Bluetooth from web pages, so install the free Bluefy browser and open this page in it. Details and sensor support are under "How it works" below the sensors.</p>
       <p class="howto-h">Your data</p>
       <p class="muted">Sensors and readings are saved in this browser's database on this device. Export a backup to keep a copy or move it to another device.</p>
     </div>
@@ -412,7 +431,10 @@ const KINDS={
   other:{label:'Other sensor',color:'#5D6783',icon:'<path d="M7 7l10 10-5 5V2l5 5L7 17"/>'}
 };
 const KIND_ORDER=['hr','speed','power','radar','shifting','trainer','other'];
-const LOW=20,MID=50,HIST_MAX=200,STALE_DAYS=30;
+let LOW=20;const MID=50,HIST_MAX=200,STALE_DAYS=30,OLD_DAYS=7,CONNECT_S=20;
+try{const l=+localStorage.getItem('sbc-low');if([10,20,30].includes(l))LOW=l}catch(e){}
+const isOld=s=>s.checkedAt&&Date.now()-s.checkedAt>OLD_DAYS*86400000;
+let lastRun=null;
 
 function detectKind(name,svcs){
   const n=(name||'').toLowerCase(),has=u=>svcs.includes(u);
@@ -503,7 +525,7 @@ function bleProblem(){
   if(!window.isSecureContext)return ['danger','Bluetooth only works when this page is opened over https. Open it from its https address.'];
   if(!navigator.bluetooth){
     const ios=/iPad|iPhone|iPod/.test(navigator.userAgent)||(navigator.platform==='MacIntel'&&navigator.maxTouchPoints>1);
-    if(ios)return ['danger','iPhone and iPad browsers (Safari, Chrome, Edge) can\'t use Bluetooth from a web page. Open this page in the free <a href="https://apps.apple.com/app/bluefy-web-ble-browser/id1492822055" target="_blank" rel="noopener">Bluefy</a> browser app to check your sensors. Saved sensors still show here.'];
+    if(ios)return ['danger','iPhone and iPad browsers (Safari, Chrome, Edge) can\'t use Bluetooth from a web page. To check sensors on this device you need to install the free third-party <a href="https://apps.apple.com/app/bluefy-web-ble-browser/id1492822055" target="_blank" rel="noopener">Bluefy</a> browser app and open this page in it. Your saved sensors still show here, but readings can\'t be updated here.'];
     return ['danger','This browser can\'t use Bluetooth from a web page. Open this page in Chrome or Edge on Android, Windows, Mac or ChromeOS.'];
   }
   if(btAvailable===false)return ['warn','Bluetooth looks switched off, or this device has no Bluetooth adapter. Turn Bluetooth on, then try again.'];
@@ -514,13 +536,13 @@ function errMsg(e,rec){
   const who=rec?`"${rec.name}"`:'the sensor';
   if(e&&e.name==='SecurityError')return 'Bluetooth is blocked on this page. Open it directly in Chrome or Edge, not inside another app.';
   if(e&&e.name==='NotFoundError'&&/adapter|bluetooth.*(off|not available)/i.test(e.message))return 'Bluetooth is off or not available on this device.';
-  return `Couldn't connect to ${who}. Wake it up and make sure no bike computer or app is connected to it.`;
+  return `Couldn't connect to ${who} after ${CONNECT_S} seconds and a second try. Wake it up (wet the strap, spin the wheel, shift a gear) and make sure no bike computer or app is connected to it.`;
 }
 
 const withTimeout=(p,ms)=>Promise.race([p,new Promise((_,j)=>setTimeout(()=>j(Object.assign(new Error('Timed out'),{name:'TimeoutError'})),ms))]);
 
 async function readDevice(device){
-  const server=await withTimeout(device.gatt.connect(),20000);
+  const server=await withTimeout(device.gatt.connect(),CONNECT_S*1000);
   try{
     let svcs=[];
     try{svcs=(await server.getPrimaryServices()).map(s=>s.uuid.toLowerCase())}catch(e){}
@@ -538,21 +560,31 @@ async function readDevice(device){
 }
 
 async function check(rec,device){
-  busy.set(rec.id,'Connecting…');errs.delete(rec.id);render();
+  busy.set(rec.id,'Connecting… (up to 20 seconds)');errs.delete(rec.id);render();
+  let result='fail';
   try{
-    const {svcs,level,info}=await readDevice(device);
+    let r;
+    try{r=await readDevice(device)}
+    catch(e){
+      if(e&&e.name==='SecurityError')throw e;
+      busy.set(rec.id,'No answer yet, trying once more…');render();
+      await new Promise(x=>setTimeout(x,1500));
+      r=await readDevice(device);
+    }
+    const {svcs,level,info}=r;
     if(device.name&&device.name!==rec.btName)rec.btName=device.name;
     if(svcs.length)rec.services=svcs;
     if(!rec.kindSet)rec.kind=detectKind(rec.btName,svcs);
     Object.assign(rec,info);
     rec.seenAt=Date.now();
-    if(level!=null){rec.battery=level;rec.checkedAt=rec.seenAt;await addReading(rec,level)}
-    else errs.set(rec.id,'Connected, but this sensor doesn\'t share its battery level over standard Bluetooth.');
+    if(level!=null){rec.battery=level;rec.checkedAt=rec.seenAt;await addReading(rec,level);result='ok'}
+    else{errs.set(rec.id,{msg:'Connected, but this sensor doesn\'t share its battery level over standard Bluetooth.',at:Date.now()});result='nobatt'}
     await saveSensor(rec);
     if(level!=null)toast(`${rec.name}: ${level}%`);
   }catch(e){
-    errs.set(rec.id,errMsg(e,rec));
-  }finally{busy.delete(rec.id);render()}
+    errs.set(rec.id,{msg:errMsg(e,rec),at:Date.now()});
+  }finally{busy.delete(rec.id);if(lastRun&&lastRun.pick.includes(rec.id)){lastRun.pick=lastRun.pick.filter(x=>x!==rec.id);lastRun[result].push(rec.id)}render()}
+  return result;
 }
 
 function pickOptions(){return showAll?{acceptAllDevices:true,optionalServices:OPT}:{filters:FILTERS,optionalServices:OPT}}
@@ -600,12 +632,26 @@ async function checkAll(list){
   if(!list.length){addSensor();return}
   const ready=list.filter(s=>devs.has(s.id)&&!busy.has(s.id));
   const rest=list.filter(s=>!devs.has(s.id));
-  if(!ready.length){
-    if(rest.length){checkSaved(rest[0]);if(rest.length>1)toast(`Pick "${rest[0].name}" in the list. Tap Check now on the others after a reload.`)}
-    return;
-  }
-  for(const r of ready)await check(r,devs.get(r.id));
-  if(rest.length)toast(`${rest.length} ${rest.length>1?'sensors need':'sensor needs'} a tap on Check now to be found again.`);
+  lastRun={at:Date.now(),total:list.length,ok:[],nobatt:[],fail:[],pick:rest.map(s=>s.id),running:true};
+  // A browser list can only open from a tap, so the first sensor that needs it uses this tap.
+  if(!ready.length&&rest.length){lastRun.running=false;checkSaved(rest[0]);render();return}
+  render();
+  for(const r of ready){const res=await check(r,devs.get(r.id));lastRun[res].push(r.id);render()}
+  lastRun.running=false;render();
+}
+function runBanner(){
+  if(!lastRun)return null;
+  const n=ids=>ids.map(id=>sensors.find(s=>s.id===id)).filter(Boolean);
+  const ok=n(lastRun.ok),nb=n(lastRun.nobatt),fail=n(lastRun.fail),pick=n(lastRun.pick);
+  const done=ok.length+nb.length+fail.length;
+  if(!done&&!pick.length&&!lastRun.running)return null;
+  const parts=[];
+  parts.push(lastRun.running?`<b>Checking ${done+1} of ${lastRun.total - pick.length}…</b>`:`<b>Checked ${ok.length} of ${lastRun.total}.</b>`);
+  if(ok.length)parts.push('Read: '+ok.map(s=>`${esc(s.name)} ${s.battery}%`).join(', ')+'.');
+  if(fail.length)parts.push(`Couldn't connect: ${fail.map(s=>esc(s.name)).join(', ')}. Wake ${fail.length>1?'them':'it'} up, disconnect your bike computer, then tap Check now.`);
+  if(nb.length)parts.push(`No battery shared: ${nb.map(s=>esc(s.name)).join(', ')}.`);
+  if(pick.length)parts.push(`Your browser needs you to pick ${pick.length>1?`${pick.length} sensors`:'this sensor'} from its list, one tap each: <button type="button" class="pill primary inline" data-pick="${esc(pick[0].id)}">Pick ${esc(pick[0].name)}</button>`);
+  return [fail.length?'warn':'info',parts.join(' ')+(lastRun.running?'':' <button type="button" class="link" data-dismiss="run">Dismiss</button>')];
 }
 
 async function loadPermitted(){
@@ -648,7 +694,7 @@ function sensorCard(rec){
   }
   const meta=[rec.maker,rec.model,rec.firmware?'fw '+rec.firmware:''].filter(Boolean).map(esc).join(' · ');
   const tr=trend(rec);
-  return `<div class="card sensor" data-id="${esc(rec.id)}" data-level="${lvl}">
+  return `<div class="card sensor${isOld(rec)?' is-old':''}" data-id="${esc(rec.id)}" data-level="${lvl}">
     <div class="hrow"><div class="ico" style="--kc:${k.color}" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">${k.icon}</svg></div>
       <div><h2><button type="button" class="name" data-act="rename" title="Rename">${esc(rec.name)}</button></h2><p>${esc(sub)}</p>${bn.length?`<p class="bikes">${BIKE_SVG}${esc(bn.join(', '))}</p>`:''}</div>
       <button type="button" class="iconbtn" data-act="rename" aria-label="Rename ${esc(rec.name)}"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20h4L19 9l-4-4L4 16z"/><path d="M13.5 6.5l4 4"/></svg></button></div>
@@ -656,8 +702,10 @@ function sensorCard(rec){
       ?`<div class="bv none">${rec.checkedAt||rec.seenAt?'No battery reading':'Not checked yet'}</div>`
       :`<div class="bv"><span>${rec.battery}</span><small>%</small></div>`}
       <div class="cell" role="img" aria-label="Battery ${rec.battery??'unknown'}%"><i style="--w:${rec.battery??0}%"></i></div></div>
-    ${b?`<div class="status"><span class="spin" aria-hidden="true"></span>${esc(b)}</div>`:err?`<div class="status err">${esc(err)}</div>`:''}
-    <div class="meta">${rec.checkedAt?`Checked <b>${esc(ago(rec.checkedAt))}</b>`:'Never read'}${tr?` · ${esc(tr)}`:''}${meta?`<br>${meta}`:''}</div>
+    ${b?`<div class="status"><span class="spin" aria-hidden="true"></span>${esc(b)}</div>`:err?`<div class="status err">${esc(err.msg)} <span class="when">(${esc(ago(err.at))})</span></div>`:''}
+    ${!b&&isOld(rec)?`<div class="status old">This reading is ${esc(ago(rec.checkedAt).replace(/ ago$/,''))} old. Check it before you ride.</div>`:''}
+    <div class="meta">${rec.checkedAt?`Checked <b>${esc(ago(rec.checkedAt))}</b>`:'Never read'}${tr?` · ${esc(tr)}`:''}${meta?`<br>${meta}`:''}
+      <br><span class="reconn">${devs.has(rec.id)?'✓ Reconnects directly':'Check now opens your browser\'s Bluetooth list'}</span>${rec.kind==='power'?'<br>Dual-sided meter? This is usually the main side only.':''}</div>
     <div class="cardacts">
       <button type="button" class="pill primary" data-act="check" ${b?'disabled':''}>${b?'Checking…':'Check now'}</button>
       <button type="button" class="pill${removing===rec.id?' danger':''}" data-act="remove">${removing===rec.id?'Tap again to remove':'Remove'}</button>
@@ -697,9 +745,10 @@ function render(){
   const w=[];const p=bleProblem();if(p)w.push(p);
   if(DEMO)w.push(['info','Demo mode: these sensors are simulated and nothing is saved. <a href="./">Leave the demo</a>.']);
   else if(dbKind==='memory')w.push(['warn','This browser won\'t let the page use its database (private browsing?), so sensors are only kept until you close the tab.']);
-  for(const s of sensors)if(s.battery!=null&&s.battery<=LOW&&inFilter(s)){const bn=bikeNames(s);w.push(['danger',`${esc(s.name)}${bn.length?' ('+esc(bn.join(', '))+')':''} is at ${s.battery}%. Charge it or change its battery before your next ride.`])}
-  const stale=sensors.filter(s=>inFilter(s)&&s.checkedAt&&Date.now()-s.checkedAt>STALE_DAYS*86400000);
-  if(stale.length)w.push(['warn',`Not checked for over ${STALE_DAYS} days: ${stale.map(s=>esc(s.name)).join(', ')}.`]);
+  for(const s of sensors)if(s.battery!=null&&s.battery<=LOW&&inFilter(s)){const bn=bikeNames(s);w.push(['danger',`${esc(s.name)}${bn.length?' ('+esc(bn.join(', '))+')':''} was at ${s.battery}% ${esc(ago(s.checkedAt))}. Charge it or change its battery before your next ride.`])}
+  const rb=runBanner();if(rb)w.unshift(rb);
+  const stale=sensors.filter(s=>inFilter(s)&&isOld(s));
+  if(stale.length)w.push(['warn',`Old readings (over ${OLD_DAYS} days): ${stale.map(s=>`${esc(s.name)} (${esc(ago(s.checkedAt))})`).join(', ')}. Batteries may have dropped since, so check before your next ride.`]);
   $('warns').innerHTML=w.map(([l,m])=>`<div class="warn${l==='danger'?' danger':l==='info'?' info':''}">${m}</div>`).join('');
 
   // Bike bar
@@ -720,14 +769,17 @@ function render(){
   const read=scope.filter(s=>s.battery!=null);
   $('k-count').textContent=scope.length;
   $('k-count-s').textContent=scope.length?`${read.length} with a battery reading`:sensors.length?'None on this bike':'None saved yet';
-  if(read.length){const lo=read.reduce((a,b)=>b.battery<a.battery?b:a);$('k-low').textContent=lo.battery;$('k-low-s').textContent=lo.name;
+  if(read.length){const lo=read.reduce((a,b)=>b.battery<a.battery?b:a);$('k-low').textContent=lo.battery;$('k-low-s').textContent=`${lo.name} · ${ago(lo.checkedAt)}`;
     document.querySelector('[data-kpi=lowest]').style.setProperty('--k',lo.battery<=LOW?'#DC2626':lo.battery<=MID?'#D98A00':'')}
   else{$('k-low').textContent='–';$('k-low-s').textContent='No readings yet';document.querySelector('[data-kpi=lowest]').style.removeProperty('--k')}
   const need=read.filter(s=>s.battery<=LOW);
-  $('k-charge').textContent=need.length;$('k-charge-s').textContent=need.length?need.map(s=>s.name).join(', '):`All above ${LOW}%`;
+  $('k-charge').textContent=need.length;$('k-charge-s').textContent=need.length?need.map(s=>s.name).join(', '):`All above your ${LOW}% alert`;
   if(!read.length)$('k-charge-s').textContent=`At or below ${LOW}%`;
-  const last=Math.max(0,...scope.map(s=>s.checkedAt||0));
-  $('k-last').textContent=last?shortAgo(last):'–';$('k-last-s').textContent=last?fmtDate(last):'Not checked yet';
+  const oldest=read.length?read.reduce((a,b)=>b.checkedAt<a.checkedAt?b:a):null;
+  $('k-last').textContent=oldest?shortAgo(oldest.checkedAt):'–';
+  $('k-last-s').textContent=oldest?(read.length>1?`${oldest.name}${isOld(oldest)?' · check again':''}`:fmtDate(oldest.checkedAt)):'Not checked yet';
+  document.querySelector('[data-kpi=last]').style.setProperty('--k',oldest&&isOld(oldest)?'#D98A00':'');
+  document.querySelectorAll('[data-low]').forEach(b=>b.setAttribute('aria-pressed',String(+b.dataset.low===LOW)));
 
   // Cards
   const cards=$('cards'),focusEdit=editing&&document.activeElement&&document.activeElement.id==='edit-name';
@@ -767,7 +819,7 @@ function renderStorage(){
   const n=$('storage-note');
   if(dbKind==='demo'){n.textContent='Demo mode: nothing is saved.';return}
   if(dbKind==='memory'){n.textContent='Sensors are kept only until you close this tab, because this browser blocks the page\'s database.';return}
-  n.textContent=`Sensors, names and readings are saved in this browser's database on this device${persisted?' and the browser has agreed to keep it permanently':''}. They don't sync to other devices and clearing site data deletes them, so export a backup to keep a copy.`;
+  n.textContent=`Bikes, sensors, names and readings are saved in this browser's database on this device${persisted?' and the browser has agreed to keep it permanently':''}. They don't sync to other devices and clearing site data deletes them. Export backup saves them as a JSON file that Import backup can load on any device.`;
 }
 
 let tt;function toast(m){const t=$('toast');t.textContent=m;t.classList.add('show');clearTimeout(tt);tt=setTimeout(()=>t.classList.remove('show'),3200)}
@@ -776,6 +828,11 @@ let tt;function toast(m){const t=$('toast');t.textContent=m;t.classList.add('sho
 document.querySelectorAll('nav.tabs button').forEach(b=>b.addEventListener('click',()=>{view=b.dataset.view;render()}));
 document.querySelectorAll('[data-sort]').forEach(b=>b.addEventListener('click',()=>{sortBy=b.dataset.sort;try{localStorage.setItem('sbc-sort',sortBy)}catch(e){}render()}));
 $('btn-add').addEventListener('click',addSensor);
+document.querySelectorAll('[data-low]').forEach(b=>b.addEventListener('click',()=>{LOW=+b.dataset.low;try{localStorage.setItem('sbc-low',LOW)}catch(e){}render();toast(`Sensors at or below ${LOW}% are flagged for charging`)}));
+$('warns').addEventListener('click',e=>{
+  const pk=e.target.closest('[data-pick]');if(pk){const r=sensors.find(s=>s.id===pk.dataset.pick);if(r)checkSaved(r);return}
+  if(e.target.closest('[data-dismiss]')){lastRun=null;render()}
+});
 $('btn-check-all').addEventListener('click',()=>checkAll());
 $('btn-all-devices').addEventListener('click',()=>{showAll=!showAll;try{localStorage.setItem('sbc-all',showAll?'1':'0')}catch(e){}render();toast(showAll?'Add sensor now lists every Bluetooth device nearby':'Add sensor lists cycling sensors only')});
 
@@ -918,7 +975,7 @@ function mockBluetooth(){
     ['ASSIOMA34567R',[U.power,U.csc,U.battery,U.dis],91,'Favero','Assioma DUO'],['KICKR CORE 5D1F',[U.ftms,U.power,U.dis],null,'Wahoo','KICKR CORE']];
   const levels=new Map();let next=0;
   const make=([name,svcs,lvl,maker,model],i)=>{const id='demo-'+i;if(!levels.has(id))levels.set(id,lvl);const dev={id,name,gatt:{connected:false,
-    connect:()=>new Promise(r=>setTimeout(()=>{dev.gatt.connected=true;r(server)},500+Math.random()*700)),disconnect(){dev.gatt.connected=false}}};
+    connect:()=>new Promise((r,j)=>setTimeout(()=>{if(params.has('fail')&&/^SPD/.test(name))return j(Object.assign(new Error('GATT Server is disconnected.'),{name:'NetworkError'}));dev.gatt.connected=true;r(server)},500+Math.random()*700)),disconnect(){dev.gatt.connected=false}}};
     const val=v=>({getUint8:()=>v,buffer:new TextEncoder().encode(v).buffer,byteLength:String(v).length});
     const svc=u=>({uuid:u,getCharacteristic:async c=>{
       if(u===U.battery&&c===U.level){let l=levels.get(id);if(l!=null){l=Math.max(0,l-Math.round(Math.random()*2));levels.set(id,l)}return {readValue:async()=>({getUint8:()=>l})}}
@@ -929,7 +986,7 @@ function mockBluetooth(){
   const all=pool.map(make);
   return {
     getAvailability:async()=>true,
-    getDevices:async()=>[],
+    getDevices:async()=>params.has('remember')?all:[],
     requestDevice:opts=>new Promise((res,rej)=>setTimeout(()=>{
       const want=opts.filters&&opts.filters.length===1&&opts.filters[0].name;
       if(want){const d=all.find(x=>x.name===want);return d?res(d):rej(Object.assign(new Error('User cancelled the requestDevice() chooser.'),{name:'NotFoundError'}))}
