@@ -634,11 +634,12 @@ async function check(rec,device){
     Object.assign(rec,info);
     rec.seenAt=Date.now();
     if(level!=null){rec.battery=level;rec.checkedAt=rec.seenAt;await addReading(rec,level);result='ok'}
-    else{errs.set(rec.id,{msg:'Connected, but this sensor doesn\'t share its battery level over standard Bluetooth.',at:Date.now()});result='nobatt'}
+    else{errs.set(rec.id,{msg:'Connected, but this sensor didn\'t share its battery level this time. Try Check again in a moment.',at:Date.now()});result='nobatt';toast(`"${rec.name}" connected but didn't send its battery level`)}
     await saveSensor(rec);
     if(level!=null)toast(`${rec.name}: ${level}%`);
   }catch(e){
     errs.set(rec.id,{msg:errMsg(e,rec),at:Date.now(),pick:true});
+    toast(`Couldn't read "${rec.name}". Its card says what to try.`);
   }finally{busy.delete(rec.id);if(lastRun&&lastRun.pick.includes(rec.id)){lastRun.pick=lastRun.pick.filter(x=>x!==rec.id);lastRun[result].push(rec.id)}render()}
   return result;
 }
@@ -660,7 +661,31 @@ async function addSensor(){
   }
   view='sensors';
   await check(rec,device);
-  if(isNew)toast(`Added "${rec.name}"${rec.bikeIds.length?' to '+bikes.find(b=>b.id===rec.bikeIds[0]).name:''}. Tap its name to rename it or link bikes.`);
+  if(!isNew)return toast(`"${rec.name}" is already saved, so its card was updated`);
+  // Chrome may give a sensor you already saved a new id. If its Bluetooth name matches a
+  // saved sensor, update that card instead of keeping a second copy.
+  const twin=rec.btName&&sensors.find(o=>o!==rec&&o.btName===rec.btName);
+  if(twin){
+    await mergeInto(twin,rec);
+    return toast(`"${twin.name}" is already saved, so its card was updated`);
+  }
+  toast(`Added "${rec.name}"${rec.bikeIds.length?' to '+bikes.find(b=>b.id===rec.bikeIds[0]).name:''}. Tap its name to rename it or link bikes.`);
+}
+
+// Fold a freshly added record into the saved one: the saved card keeps its name, type and bikes,
+// takes the new id, reading and device details, and keeps all readings.
+async function mergeInto(keep,fresh){
+  const old=keep.id;
+  for(const r of readings.filter(x=>x.sensorId===old||x.sensorId===fresh.id)){r.sensorId=fresh.id;await DB.put('readings',r)}
+  await DB.del('sensors',old);await DB.del('sensors',fresh.id);
+  sensors=sensors.filter(x=>x!==fresh);
+  devs.delete(old);busy.delete(old);errs.delete(old);
+  Object.assign(keep,{id:fresh.id,btName:fresh.btName||keep.btName,services:fresh.services||keep.services,seenAt:fresh.seenAt||keep.seenAt,
+    maker:fresh.maker||keep.maker,model:fresh.model||keep.model,firmware:fresh.firmware||keep.firmware,
+    bikeIds:[...new Set([...(keep.bikeIds||[]),...(fresh.bikeIds||[])])]});
+  if(fresh.checkedAt&&(!keep.checkedAt||fresh.checkedAt>=keep.checkedAt)){keep.battery=fresh.battery;keep.checkedAt=fresh.checkedAt}
+  if(errs.has(fresh.id)&&fresh.battery==null){/* keep the error on the merged card */}else errs.delete(fresh.id);
+  await saveSensor(keep);render();
 }
 
 async function checkSaved(rec){
@@ -794,20 +819,24 @@ function groups(){
   if(bikeFilter==='none')return [{bike:null,title:null,items:list.filter(s=>!bikeIdsOf(s).length)}];
   if(bikeFilter!=='all'){const b=bikes.find(x=>x.id===bikeFilter);return [{bike:b,title:b.name,items:list.filter(s=>bikeIdsOf(s).includes(b.id))}]}
   if(!bikes.length)return [{bike:null,title:null,items:list}];
-  const g=bikes.map(b=>({bike:b,title:b.name,items:list.filter(s=>bikeIdsOf(s).includes(b.id))}));
+  // "All sensors" shows each sensor once: under its bike, or under "On several bikes" when shared.
+  const g=bikes.map(b=>({bike:b,title:b.name,all:list.filter(s=>bikeIdsOf(s).includes(b.id)),items:list.filter(s=>{const ids=bikeIdsOf(s);return ids.length===1&&ids[0]===b.id})}));
+  const shared=list.filter(s=>bikeIdsOf(s).length>1);
+  if(shared.length)g.push({bike:null,shared:true,title:'On several bikes',items:shared});
   const loose=list.filter(s=>!bikeIdsOf(s).length);
   if(loose.length)g.push({bike:null,title:'Not on a bike',items:loose});
   return g;
 }
 function groupHead(g){
   if(!g.title)return '';
-  const b=g.bike,read=g.items.filter(s=>s.battery!=null),lo=read.length?Math.min(...read.map(s=>s.battery)):null;
-  const sum=g.items.length?`${g.items.length} sensor${g.items.length===1?'':'s'}${lo!=null?` · lowest <b style="color:${levelColor(lo)}">${lo}%</b>`:''}`:'No sensors yet';
+  const b=g.bike,all=g.all||g.items,read=all.filter(s=>s.battery!=null),lo=read.length?Math.min(...read.map(s=>s.battery)):null;
+  const sh=all.length-g.items.length;
+  const sum=all.length?`${all.length} sensor${all.length===1?'':'s'}${sh?` · ${sh===all.length?(sh===1?'it\'s':'all')+' shared':sh+' shared'} with other bikes, under On several bikes`:''}${lo!=null?` · lowest <b style="color:${levelColor(lo)}">${lo}%</b>`:''}`:g.shared?'Used on more than one bike':'No sensors yet';
   if(b&&editingBike===b.id)return `<div class="ghead" data-bike-id="${esc(b.id)}"><span class="ico" style="--kc:#2F5BEA" aria-hidden="true">${BIKE_SVG}</span>
     <input type="text" id="bike-rename" maxlength="30" value="${esc(b.name)}" aria-label="Bike name"><span class="gacts"><button type="button" class="pill primary" data-bact="rename-save">Save</button><button type="button" class="pill" data-bact="rename-cancel">Cancel</button></span></div>`;
-  return `<div class="ghead"${b?` data-bike-id="${esc(b.id)}"`:''}><span class="ico" style="--kc:${b?'#2F5BEA':'#5D6783'}" aria-hidden="true">${BIKE_SVG}</span>
+  return `<div class="ghead"${b?` data-bike-id="${esc(b.id)}"`:''}><span class="ico" style="--kc:${b||g.shared?'#2F5BEA':'#5D6783'}" aria-hidden="true">${BIKE_SVG}</span>
     <div><h2>${esc(g.title)}</h2><p>${sum}</p></div>
-    <span class="gacts">${g.items.length?`<button type="button" class="pill" data-bact="check">Check</button>`:''}${b?`<button type="button" class="iconbtn" data-bact="rename" aria-label="Rename ${esc(b.name)}"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20h4L19 9l-4-4L4 16z"/><path d="M13.5 6.5l4 4"/></svg></button><button type="button" class="iconbtn${removingBike===b.id?' armed':''}" data-bact="remove" aria-label="${removingBike===b.id?'Tap again to remove ':'Remove '}${esc(b.name)}" title="${removingBike===b.id?'Tap again to remove bike':'Remove bike'}">${removingBike===b.id?'<b>Remove?</b>':'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v6M14 11v6"/></svg>'}</button>`:''}</span></div>`;
+    <span class="gacts">${all.length?`<button type="button" class="pill" data-bact="check">Check</button>`:''}${b?`<button type="button" class="iconbtn" data-bact="rename" aria-label="Rename ${esc(b.name)}"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20h4L19 9l-4-4L4 16z"/><path d="M13.5 6.5l4 4"/></svg></button><button type="button" class="iconbtn${removingBike===b.id?' armed':''}" data-bact="remove" aria-label="${removingBike===b.id?'Tap again to remove ':'Remove '}${esc(b.name)}" title="${removingBike===b.id?'Tap again to remove bike':'Remove bike'}">${removingBike===b.id?'<b>Remove?</b>':'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v6M14 11v6"/></svg>'}</button>`:''}</span></div>`;
 }
 
 function render(){
@@ -871,7 +900,7 @@ function render(){
   }else{
     sensorCard.editShown=false;
     cards.innerHTML=groups().map(g=>groupHead(g)+(g.items.length?g.items.map(sensorCard).join('')
-      :`<p class="gempty">No sensors on this bike yet. Tap a sensor's name to link it to this bike, or select this bike and tap Add sensor.</p>`)).join('')
+      :g.all&&g.all.length?'':`<p class="gempty">No sensors on this bike yet. Tap a sensor's name to link it to this bike, or select this bike and tap Add sensor.</p>`)).join('')
       ;
   }
   if(editing&&$('edit-name')&&(focusEdit||!render.focused)){const el=$('edit-name');el.focus();if(caret!=null)el.setSelectionRange(caret,caret);else el.select();render.focused=true}
@@ -964,7 +993,7 @@ async function bikeAction(act,head){
     render();toast(`Added "${name}". Add sensors now, or tap a sensor's name to link it.`);return}
   if(act==='check'){
     const g=groups().find(x=>head&&(x.bike?x.bike.id===head.dataset.bikeId:!head.dataset.bikeId));
-    if(g)checkAll(g.items);return}
+    if(g)checkAll(g.all||g.items);return}
   if(!b)return;
   if(act==='rename'){editingBike=b.id;render();const i=$('bike-rename');if(i){i.focus();i.select()}return}
   if(act==='rename-cancel'){editingBike=null;render();return}
@@ -1001,7 +1030,7 @@ $('btn-clear-hist').addEventListener('click',async()=>{
 
 $('btn-copy').addEventListener('click',async()=>{
   const line=s=>`${s.name} (${(KINDS[s.kind]||KINDS.other).label}): ${s.battery==null?'no reading':s.battery+'%'}${s.checkedAt?`, checked ${ago(s.checkedAt)}`:''}`;
-  const txt=groups().map(g=>(g.title?g.title+'\n':'')+g.items.map(s=>(g.title?'  ':'')+line(s)).join('\n')).filter(Boolean).join('\n\n');
+  const txt=groups().map(g=>g.all?{...g,items:g.all}:g).filter(g=>!g.shared).map(g=>(g.title?g.title+'\n':'')+g.items.map(s=>(g.title?'  ':'')+line(s)).join('\n')).filter(Boolean).join('\n\n');
   try{await navigator.clipboard.writeText('Sensor batteries\n\n'+txt);toast('Report copied')}catch(e){toast('Copy not allowed here')}
 });
 
