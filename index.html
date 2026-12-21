@@ -205,6 +205,7 @@ button:focus-visible,input:focus-visible{outline:3px solid rgba(47,91,234,.45);o
 .status .when{font-weight:500;color:var(--muted)}
 .status button.link{border:0;background:none;padding:0;color:var(--readout);font-weight:800;text-decoration:underline;cursor:pointer;font-size:inherit}
 .status.err{display:block}
+.warn code{font-weight:800;background:rgba(127,127,127,.18);padding:0 .3rem;border-radius:5px}
 .sensor.is-old .bv{opacity:.6}
 .reconn{font-weight:600}
 .pill.inline{min-height:1.9rem;padding:.1rem .8rem;margin-left:.2rem;vertical-align:middle}
@@ -370,7 +371,7 @@ button:focus-visible,input:focus-visible{outline:3px solid rgba(47,91,234,.45);o
           <h3>Why you pick each sensor once</h3>
           <p>For privacy, browsers don't let a web page scan in the background. Tapping <strong>Add sensor</strong> opens your browser's own Bluetooth list; pick a sensor there and it's saved.</p>
           <h3>Checking again</h3>
-          <p>Each sensor card says how it will reconnect. <strong>✓ Reconnects directly</strong> means your browser remembered it, so Check and Check all connect without asking. Check first asks the browser for sensors it already allowed and, if the sensor is asleep, waits up to 20 seconds to hear it before connecting. Only if the browser has forgotten the sensor does Check open the Bluetooth list, filtered to that one sensor, for you to tap it. Browsers only open that list after a tap, so Check all reads the sensors it can reach directly, then shows a <strong>Pick</strong> button for each of the rest, one tap per sensor. When it's done it tells you which sensors were read, which couldn't connect, and which don't share a battery level.</p>
+          <p>Each sensor card says how it will reconnect. <strong>✓ Reconnects directly</strong> means your browser remembered it, so Check and Check all connect without asking. Check first asks the browser for sensors it already allowed and, if the sensor is asleep, waits up to 20 seconds to hear it before connecting. Chrome normally forgets sensors when the page reloads (remembering them is still behind two of its test settings, explained in a tip on the page), so the first Check of each visit opens the Bluetooth list, narrowed to that one sensor where possible, for you to tap it. If a sensor has no Bluetooth name, the list shows devices offering the same services, with a link to show every device. Browsers only open that list after a tap, so Check all reads the sensors it can reach directly, then shows a <strong>Pick</strong> button for each of the rest, one tap per sensor. When it's done it tells you which sensors were read, which couldn't connect, and which don't share a battery level.</p>
           <h3>Timeouts</h3>
           <p>The app waits up to 20 seconds for a sensor to answer, tries once more if it doesn't, then reports the failure on that sensor's card with the time it happened.</p>
         </div>
@@ -466,7 +467,9 @@ const KIND_ORDER=['hr','speed','power','radar','shifting','trainer','other'];
 let LOW=20;const MID=50,HIST_MAX=200,STALE_DAYS=30,OLD_DAYS=7,CONNECT_S=20;
 try{const l=+localStorage.getItem('sbc-low');if([10,20,30].includes(l))LOW=l}catch(e){}
 const isOld=s=>s.checkedAt&&Date.now()-s.checkedAt>OLD_DAYS*86400000;
-let lastRun=null;
+let lastRun=null,tipHidden=false;
+try{tipHidden=localStorage.getItem('sbc-tip')==='1'}catch(e){}
+const canRemember=()=>!!(BT&&BT.getDevices);
 
 function detectKind(name,svcs){
   const n=(name||'').toLowerCase(),has=u=>svcs.includes(u);
@@ -671,28 +674,36 @@ async function checkSaved(rec){
   pickSaved(rec);
 }
 
-// Last resort: the browser forgot this sensor, so show its list filtered to this one sensor.
-function pickSaved(rec){
+// Last resort: the browser forgot this sensor (Chrome does after every reload unless its
+// "remember devices" flags are on), so show its list, narrowed to this one sensor if we can.
+function pickSaved(rec,showAll){
   if(busy.has(rec.id))return;
   const p=bleProblem();if(p&&p[0]==='danger'){toast('Bluetooth isn\'t available in this browser');return}
-  const std=(rec.services||[]).filter(u=>[U.hr,U.csc,U.power,U.ftms,U.rsc,U.radar,U.sbi].includes(u));
-  const opts=rec.btName?{filters:[{name:rec.btName}],optionalServices:OPT}
-    :std.length?{filters:[{services:[std[0]]}],optionalServices:OPT}:{acceptAllDevices:true,optionalServices:OPT};
+  const svc=(rec.services||[]).filter(u=>u!==U.dis);
+  const mode=showAll?'all':rec.btName?'name':svc.length?'services':'all';
+  const opts=mode==='name'?{filters:[{name:rec.btName}],optionalServices:OPT}
+    :mode==='services'?{filters:svc.map(u=>({services:[u]})),optionalServices:OPT}
+    :{acceptAllDevices:true,optionalServices:OPT};
   BT.requestDevice(opts).then(async device=>{
-    devs.set(device.id,device);
+    devs.set(device.id,device);errs.delete(rec.id);
     if(device.id===rec.id){await check(rec,device);return}
     const other=sensors.find(x=>x.id===device.id);
     if(other){toast(`That was "${other.name}", not "${rec.name}". Checking it anyway.`);await check(other,device);return}
-    // Same Bluetooth name, new id (the browser forgot it): it's the same sensor, so keep its name and history.
-    if(rec.btName&&device.name===rec.btName){
-      const old=rec.id;await DB.del('sensors',old);
-      for(const r of readings.filter(x=>x.sensorId===old)){r.sensorId=device.id;await DB.put('readings',r)}
-      busy.delete(old);errs.delete(old);devs.delete(old);rec.id=device.id;await saveSensor(rec);
-      await check(rec,device);return;
+    // Chrome gives a sensor a new id when it forgets it. You picked this device for this card,
+    // so it becomes this sensor again and keeps its name, bikes and history.
+    const old=rec.id;await DB.del('sensors',old);
+    for(const r of readings.filter(x=>x.sensorId===old)){r.sensorId=device.id;await DB.put('readings',r)}
+    busy.delete(old);errs.delete(old);devs.delete(old);
+    if(lastRun&&lastRun.pick.includes(old))lastRun.pick=lastRun.pick.map(x=>x===old?device.id:x);
+    rec.id=device.id;if(device.name)rec.btName=device.name;await saveSensor(rec);
+    await check(rec,device);
+  }).catch(e=>{
+    if(e&&e.name==='NotFoundError'&&!/adapter/i.test(e.message||'')){
+      if(mode!=='all'){errs.set(rec.id,{msg:`Not in the list? This sensor may not advertise ${mode==='name'?'its name':'what the app looks for'} while it's waking up.`,at:Date.now(),pickAll:true});render()}
+      return;
     }
-    // A different sensor was picked: never overwrite the saved one with it.
-    toast(`"${device.name||'That device'}" isn't "${rec.name}". Use Add sensor to save it as a new sensor.`);
-  }).catch(e=>{if(e&&e.name==='NotFoundError'&&!/adapter/i.test(e.message||''))return;toast(errMsg(e,rec))});
+    toast(errMsg(e,rec));
+  });
 }
 
 async function checkAll(list){
@@ -772,9 +783,9 @@ function sensorCard(rec){
       :`<div class="bv"><span>${rec.battery}</span><small>%</small></div>`}
       <div class="cell" role="img" aria-label="Battery ${rec.battery??'unknown'}%"><i style="--w:${rec.battery??0}%"></i></div>
       <button type="button" class="pill primary check" data-act="check" ${b?'disabled':''}>${b?'Checking…':'Check'}</button></div>
-    ${b?`<div class="status"><span class="spin" aria-hidden="true"></span>${esc(b)}</div>`:err?`<div class="status err">${esc(err.msg)} <span class="when">(${esc(ago(err.at))})</span>${err.pick?` <button type="button" class="link" data-act="pick">Find it in the Bluetooth list</button>`:''}</div>`:''}
+    ${b?`<div class="status"><span class="spin" aria-hidden="true"></span>${esc(b)}</div>`:err?`<div class="status err">${esc(err.msg)} <span class="when">(${esc(ago(err.at))})</span>${err.pick?` <button type="button" class="link" data-act="pick">Find it in the Bluetooth list</button>`:''}${err.pickAll?` <button type="button" class="link" data-act="pickall">Show every nearby device</button>`:''}</div>`:''}
     ${!b&&isOld(rec)?`<div class="status old">This reading is ${esc(ago(rec.checkedAt).replace(/ ago$/,''))} old. Check it before you ride.</div>`:''}
-    <div class="meta">${rec.checkedAt?`Checked <b>${esc(ago(rec.checkedAt))}</b>`:'Never read'}${tr?` · ${esc(tr)}`:''} · <span class="reconn">${devs.has(rec.id)?'✓ reconnects directly':'opens the Bluetooth list'}</span>${rec.kind==='power'?'<br>Dual-sided meter? Usually shows the main side only.':''}${meta?`<span class="detail"><br>${meta}</span>`:''}</div>
+    <div class="meta">${rec.checkedAt?`Checked <b>${esc(ago(rec.checkedAt))}</b>`:'Never read'}${tr?` · ${esc(tr)}`:''} · <span class="reconn">${devs.has(rec.id)?'✓ reconnects directly':canRemember()?'opens the Bluetooth list':'pick it once per visit'}</span>${rec.kind==='power'?'<br>Dual-sided meter? Usually shows the main side only.':''}${meta?`<span class="detail"><br>${meta}</span>`:''}</div>
   </div>`;
 }
 
@@ -812,6 +823,7 @@ function render(){
   else if(dbKind==='memory')w.push(['warn','This browser won\'t let the page use its database (private browsing?), so sensors are only kept until you close the tab.']);
   for(const s of sensors)if(s.battery!=null&&s.battery<=LOW&&inFilter(s)){const bn=bikeNames(s);w.push(['danger',`${esc(s.name)}${bn.length?' ('+esc(bn.join(', '))+')':''} was at ${s.battery}% ${esc(ago(s.checkedAt))}. Charge it or change its battery before your next ride.`])}
   const rb=runBanner();if(rb)w.unshift(rb);
+  if(!MOCK&&BT&&!canRemember()&&sensors.length&&!tipHidden)w.push(['info',`<b>Why Check asks you to pick a sensor:</b> Chrome forgets Bluetooth sensors every time this page reloads, so the first Check of each visit opens the list (only that sensor shows when the app knows its name). After that, Check and Check all connect directly until you close the page. <b>To make Chrome remember your sensors:</b> type <code>chrome://flags</code> in the address bar, turn on <b>Experimental Web Platform features</b> and <b>Use the new permissions backend for Web Bluetooth</b>, relaunch Chrome, then check each sensor once more. These are Chrome's own test settings. <button type="button" class="link" data-dismiss="tip">Got it</button>`]);
   const stale=sensors.filter(s=>inFilter(s)&&isOld(s));
   if(stale.length)w.push(['warn',`Old readings (over ${OLD_DAYS} days): ${stale.map(s=>`${esc(s.name)} (${esc(ago(s.checkedAt))})`).join(', ')}. Batteries may have dropped since, so check before your next ride.`]);
   $('warns').innerHTML=w.map(([l,m])=>`<div class="warn${l==='danger'?' danger':l==='info'?' info':''}">${m}</div>`).join('');
@@ -898,7 +910,9 @@ $('btn-add').addEventListener('click',addSensor);
 document.querySelectorAll('[data-low]').forEach(b=>b.addEventListener('click',()=>{LOW=+b.dataset.low;try{localStorage.setItem('sbc-low',LOW)}catch(e){}render();toast(`Sensors at or below ${LOW}% are flagged for charging`)}));
 $('warns').addEventListener('click',e=>{
   const pk=e.target.closest('[data-pick]');if(pk){const r=sensors.find(s=>s.id===pk.dataset.pick);if(r)checkSaved(r);return}
-  if(e.target.closest('[data-dismiss]')){lastRun=null;render()}
+  const d=e.target.closest('[data-dismiss]');
+  if(d&&d.dataset.dismiss==='tip'){tipHidden=true;try{localStorage.setItem('sbc-tip','1')}catch(x){}render();return}
+  if(d){lastRun=null;render()}
 });
 $('btn-check-all').addEventListener('click',()=>checkAll());
 $('btn-all-devices').addEventListener('click',()=>{showAll=!showAll;try{localStorage.setItem('sbc-all',showAll?'1':'0')}catch(e){}render();toast(showAll?'Add sensor now lists every Bluetooth device nearby':'Add sensor lists cycling sensors only')});
@@ -925,6 +939,7 @@ $('cards').addEventListener('click',async e=>{
   const rec=sensors.find(s=>s.id===card.dataset.id);if(!rec)return;
   if(act==='check')checkSaved(rec);
   else if(act==='pick')pickSaved(rec);
+  else if(act==='pickall')pickSaved(rec,true);
   else if(act==='rename'){editing=rec.id;draft={name:rec.name,kind:rec.kind,bikeIds:bikeIdsOf(rec)};render.focused=false;removing=null;render()}
   else if(act==='cancel'){editing=null;draft=null;render()}
   else if(act==='save')saveEdit(rec);
@@ -1038,11 +1053,12 @@ setInterval(()=>{if(!editing&&!editingBike&&!addingBike&&!document.hidden)render
 
 // ---------- Simulated sensors for the demo ----------
 function mockBluetooth(){
+  const SESSION=Math.random().toString(36).slice(2,7);
   const pool=[['TICKR 7A21',[U.hr,U.battery,U.dis],82,'Wahoo Fitness','TICKR'],['RTL515-04512',[U.radar,U.battery,U.dis],46,'Garmin','Varia RTL515'],
     ['RDR9250 A1B2',[U.sbi,U.battery,U.dis],18,'SHIMANO','RD-R9250'],['SPD-BLE 0123',[U.csc,U.battery],64,'Wahoo','RPM Speed'],
     ['ASSIOMA34567R',[U.power,U.csc,U.battery,U.dis],91,'Favero','Assioma DUO'],['KICKR CORE 5D1F',[U.ftms,U.power,U.dis],null,'Wahoo','KICKR CORE']];
   const levels=new Map();let next=0;
-  const make=([name,svcs,lvl,maker,model],i)=>{const id='demo-'+i;if(!levels.has(id))levels.set(id,lvl);const dev=Object.assign(new EventTarget(),{id,name});dev.watchAdvertisements=async()=>{window.__watch=(window.__watch||0)+1;setTimeout(()=>dev.dispatchEvent(new Event('advertisementreceived')),300)};dev.gatt={connected:false,
+  const make=([name,svcs,lvl,maker,model],i)=>{const id='demo-'+i+(params.has('newids')?'-'+SESSION:'');if(!levels.has(id))levels.set(id,lvl);const dev=Object.assign(new EventTarget(),{id,name});dev.watchAdvertisements=async()=>{window.__watch=(window.__watch||0)+1;setTimeout(()=>dev.dispatchEvent(new Event('advertisementreceived')),300)};dev.gatt={connected:false,
     connect:()=>new Promise((r,j)=>setTimeout(()=>{if(params.has('fail')&&/^SPD/.test(name))return j(Object.assign(new Error('GATT Server is disconnected.'),{name:'NetworkError'}));dev.gatt.connected=true;r(server)},500+Math.random()*700)),disconnect(){dev.gatt.connected=false}};
     const val=v=>({getUint8:()=>v,buffer:new TextEncoder().encode(v).buffer,byteLength:String(v).length});
     const svc=u=>({uuid:u,getCharacteristic:async c=>{
