@@ -699,16 +699,31 @@ async function checkSaved(rec){
   pickSaved(rec);
 }
 
+// Filters that let the browser's list show this sensor (any one match is enough) while
+// leaving out phones, TVs and other gadgets. Some sensors advertise a slightly different name
+// or only their maker's service, so several clues are offered side by side.
+const KIND_FILTERS={hr:[{services:[U.hr]}],speed:[{services:[U.csc]}],power:[{services:[U.power]}],trainer:[{services:[U.ftms]}],
+  radar:[{services:[U.radar]},{namePrefix:'RTL'},{namePrefix:'RVR'},{namePrefix:'RCT'},{namePrefix:'Varia'}],
+  shifting:[{services:[U.sbi]},{namePrefix:'RDR'},{namePrefix:'EW-WU'},{manufacturerData:[{companyIdentifier:0x044A}]}]};
+function sensorFilters(rec){
+  const f=[],add=x=>{if(!f.some(y=>JSON.stringify(y)===JSON.stringify(x)))f.push(x)};
+  const n=(rec.btName||'').trim();
+  if(n){add({name:rec.btName});const tok=n.split(/[\s_]+/)[0];if(tok.length>=3)add({namePrefix:tok})}
+  for(const u of (rec.services||[]))if(u!==U.dis&&u!==U.battery)add({services:[u]});
+  for(const x of (KIND_FILTERS[rec.kind]||[]))add(x);
+  // Many small sensors (Magene radars, for one) advertise only the battery service.
+  if((rec.services||[]).includes(U.battery))add({services:[U.battery]});
+  return f;
+}
+
 // Last resort: the browser forgot this sensor (Chrome does after every reload unless its
 // "remember devices" flags are on), so show its list, narrowed to this one sensor if we can.
 function pickSaved(rec,showAll){
   if(busy.has(rec.id))return;
   const p=bleProblem();if(p&&p[0]==='danger'){toast('Bluetooth isn\'t available in this browser');return}
-  const svc=(rec.services||[]).filter(u=>u!==U.dis);
-  const mode=showAll?'all':rec.btName?'name':svc.length?'services':'all';
-  const opts=mode==='name'?{filters:[{name:rec.btName}],optionalServices:OPT}
-    :mode==='services'?{filters:svc.map(u=>({services:[u]})),optionalServices:OPT}
-    :{acceptAllDevices:true,optionalServices:OPT};
+  const filters=showAll?[]:sensorFilters(rec);
+  const mode=filters.length?'narrow':'all';
+  const opts=filters.length?{filters,optionalServices:OPT}:{acceptAllDevices:true,optionalServices:OPT};
   BT.requestDevice(opts).then(async device=>{
     devs.set(device.id,device);errs.delete(rec.id);
     if(device.id===rec.id){await check(rec,device);return}
@@ -724,7 +739,7 @@ function pickSaved(rec,showAll){
     await check(rec,device);
   }).catch(e=>{
     if(e&&e.name==='NotFoundError'&&!/adapter/i.test(e.message||'')){
-      if(mode!=='all'){errs.set(rec.id,{msg:`Not in the list? This sensor may not advertise ${mode==='name'?'its name':'what the app looks for'} while it's waking up.`,at:Date.now(),pickAll:true});render()}
+      if(mode!=='all'){errs.set(rec.id,{msg:`Not in the list? This sensor may not advertise its name or services while it's waking up.`,at:Date.now(),pickAll:true});render()}
       return;
     }
     toast(errMsg(e,rec));
@@ -1101,7 +1116,8 @@ function mockBluetooth(){
     getAvailability:async()=>true,
     getDevices:async()=>params.has('remember')?all:[],
     requestDevice:opts=>new Promise((res,rej)=>setTimeout(()=>{window.__picks=(window.__picks||0)+1;
-      const want=opts.filters&&opts.filters.length===1&&opts.filters[0].name;
+      const nf=opts.filters&&opts.filters.find(f=>f.name);const want=nf&&nf.name;
+      if(opts.filters&&!want){const m=all.find(d=>!sensors.some(s=>s.id===d.id)&&opts.filters.some(f=>(f.namePrefix&&d.name.startsWith(f.namePrefix))||(f.services&&f.services.every(u=>pool[+d.id.split('-')[1]][1].includes(u)))));if(m)return res(m)}
       if(want){const d=all.find(x=>x.name===want);return d?res(d):rej(Object.assign(new Error('User cancelled the requestDevice() chooser.'),{name:'NotFoundError'}))}
       const free=all.filter(d=>!sensors.some(s=>s.id===d.id));
       if(!free.length)return rej(Object.assign(new Error('User cancelled the requestDevice() chooser.'),{name:'NotFoundError'}));
