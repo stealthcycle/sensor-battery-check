@@ -203,6 +203,8 @@ button:focus-visible,input:focus-visible{outline:3px solid rgba(47,91,234,.45);o
 
 .status.old{color:var(--mid);font-weight:700}
 .status .when{font-weight:500;color:var(--muted)}
+.status button.link{border:0;background:none;padding:0;color:var(--readout);font-weight:800;text-decoration:underline;cursor:pointer;font-size:inherit}
+.status.err{display:block}
 .sensor.is-old .bv{opacity:.6}
 .reconn{font-weight:600}
 .pill.inline{min-height:1.9rem;padding:.1rem .8rem;margin-left:.2rem;vertical-align:middle}
@@ -368,7 +370,7 @@ button:focus-visible,input:focus-visible{outline:3px solid rgba(47,91,234,.45);o
           <h3>Why you pick each sensor once</h3>
           <p>For privacy, browsers don't let a web page scan in the background. Tapping <strong>Add sensor</strong> opens your browser's own Bluetooth list; pick a sensor there and it's saved.</p>
           <h3>Checking again</h3>
-          <p>Each sensor card says how it will reconnect. <strong>✓ Reconnects directly</strong> means your browser remembered it, so Check and Check all connect without asking. Otherwise (after a reload, on most browsers today) Check opens the Bluetooth list filtered to that one sensor and you tap it. Browsers only open that list after a tap, so Check all reads the sensors it can reach directly, then shows a <strong>Pick</strong> button for each of the rest, one tap per sensor. When it's done it tells you which sensors were read, which couldn't connect, and which don't share a battery level.</p>
+          <p>Each sensor card says how it will reconnect. <strong>✓ Reconnects directly</strong> means your browser remembered it, so Check and Check all connect without asking. Check first asks the browser for sensors it already allowed and, if the sensor is asleep, waits up to 20 seconds to hear it before connecting. Only if the browser has forgotten the sensor does Check open the Bluetooth list, filtered to that one sensor, for you to tap it. Browsers only open that list after a tap, so Check all reads the sensors it can reach directly, then shows a <strong>Pick</strong> button for each of the rest, one tap per sensor. When it's done it tells you which sensors were read, which couldn't connect, and which don't share a battery level.</p>
           <h3>Timeouts</h3>
           <p>The app waits up to 20 seconds for a sensor to answer, tries once more if it doesn't, then reports the failure on that sensor's card with the time it happened.</p>
         </div>
@@ -571,8 +573,27 @@ function errMsg(e,rec){
 
 const withTimeout=(p,ms)=>Promise.race([p,new Promise((_,j)=>setTimeout(()=>j(Object.assign(new Error('Timed out'),{name:'TimeoutError'})),ms))]);
 
-async function readDevice(device){
-  const server=await withTimeout(device.gatt.connect(),CONNECT_S*1000);
+// Wait until a remembered device is heard advertising (it may be asleep or out of range).
+function waitForAdvert(device,ms){
+  return new Promise((res,rej)=>{
+    const ac=new AbortController();let done=false;
+    const t=setTimeout(()=>{if(done)return;done=true;ac.abort();rej(Object.assign(new Error('Not heard'),{name:'TimeoutError'}))},ms);
+    device.addEventListener('advertisementreceived',()=>{if(done)return;done=true;clearTimeout(t);ac.abort();res()},{once:true});
+    device.watchAdvertisements({signal:ac.signal}).catch(e=>{if(done)return;done=true;clearTimeout(t);rej(e)});
+  });
+}
+async function connectGatt(device,onWait){
+  if(!device.watchAdvertisements)return withTimeout(device.gatt.connect(),CONNECT_S*1000);
+  try{return await withTimeout(device.gatt.connect(),8000)}
+  catch(e){
+    if(e&&e.name==='SecurityError')throw e;
+    if(onWait)onWait();
+    await waitForAdvert(device,CONNECT_S*1000);
+    return withTimeout(device.gatt.connect(),10000);
+  }
+}
+async function readDevice(device,onWait){
+  const server=await connectGatt(device,onWait);
   try{
     let svcs=[];
     try{svcs=(await server.getPrimaryServices()).map(s=>s.uuid.toLowerCase())}catch(e){}
@@ -594,9 +615,11 @@ async function check(rec,device){
   let result='fail';
   try{
     let r;
-    try{r=await readDevice(device)}
+    const onWait=()=>{busy.set(rec.id,'Waiting for the sensor to wake up…');render()};
+    try{r=await readDevice(device,onWait)}
     catch(e){
       if(e&&e.name==='SecurityError')throw e;
+      if(device.watchAdvertisements)throw e;
       busy.set(rec.id,'No answer yet, trying once more…');render();
       await new Promise(x=>setTimeout(x,1500));
       r=await readDevice(device);
@@ -612,7 +635,7 @@ async function check(rec,device){
     await saveSensor(rec);
     if(level!=null)toast(`${rec.name}: ${level}%`);
   }catch(e){
-    errs.set(rec.id,{msg:errMsg(e,rec),at:Date.now()});
+    errs.set(rec.id,{msg:errMsg(e,rec),at:Date.now(),pick:true});
   }finally{busy.delete(rec.id);if(lastRun&&lastRun.pick.includes(rec.id)){lastRun.pick=lastRun.pick.filter(x=>x!==rec.id);lastRun[result].push(rec.id)}render()}
   return result;
 }
@@ -637,23 +660,38 @@ async function addSensor(){
   if(isNew)toast(`Added "${rec.name}"${rec.bikeIds.length?' to '+bikes.find(b=>b.id===rec.bikeIds[0]).name:''}. Tap its name to rename it or link bikes.`);
 }
 
-function checkSaved(rec){
+async function checkSaved(rec){
   if(busy.has(rec.id))return;
-  const known=devs.get(rec.id);
+  let known=devs.get(rec.id);
+  // Ask the browser for devices it already allowed, so a saved sensor reconnects without the list.
+  if(!known&&BT&&BT.getDevices){
+    try{const list=await BT.getDevices();for(const d of list)if(sensors.some(s=>s.id===d.id))devs.set(d.id,d);known=devs.get(rec.id)}catch(e){}
+  }
   if(known){check(rec,known);return}
+  pickSaved(rec);
+}
+
+// Last resort: the browser forgot this sensor, so show its list filtered to this one sensor.
+function pickSaved(rec){
+  if(busy.has(rec.id))return;
   const p=bleProblem();if(p&&p[0]==='danger'){toast('Bluetooth isn\'t available in this browser');return}
-  // The browser needs a fresh pick after a reload: show the list filtered to this sensor's name.
-  const opts=rec.btName?{filters:[{name:rec.btName}],optionalServices:OPT}:{acceptAllDevices:true,optionalServices:OPT};
+  const std=(rec.services||[]).filter(u=>[U.hr,U.csc,U.power,U.ftms,U.rsc,U.radar,U.sbi].includes(u));
+  const opts=rec.btName?{filters:[{name:rec.btName}],optionalServices:OPT}
+    :std.length?{filters:[{services:[std[0]]}],optionalServices:OPT}:{acceptAllDevices:true,optionalServices:OPT};
   BT.requestDevice(opts).then(async device=>{
     devs.set(device.id,device);
     if(device.id===rec.id){await check(rec,device);return}
-    // Same name, different id (some browsers renew ids). Treat the picked device as this sensor.
-    if(!sensors.some(x=>x.id===device.id)){
+    const other=sensors.find(x=>x.id===device.id);
+    if(other){toast(`That was "${other.name}", not "${rec.name}". Checking it anyway.`);await check(other,device);return}
+    // Same Bluetooth name, new id (the browser forgot it): it's the same sensor, so keep its name and history.
+    if(rec.btName&&device.name===rec.btName){
       const old=rec.id;await DB.del('sensors',old);
       for(const r of readings.filter(x=>x.sensorId===old)){r.sensorId=device.id;await DB.put('readings',r)}
-      busy.delete(old);errs.delete(old);rec.id=device.id;await saveSensor(rec);
-      await check(rec,device);
-    }else{const other=sensors.find(x=>x.id===device.id);await check(other,device)}
+      busy.delete(old);errs.delete(old);devs.delete(old);rec.id=device.id;await saveSensor(rec);
+      await check(rec,device);return;
+    }
+    // A different sensor was picked: never overwrite the saved one with it.
+    toast(`"${device.name||'That device'}" isn't "${rec.name}". Use Add sensor to save it as a new sensor.`);
   }).catch(e=>{if(e&&e.name==='NotFoundError'&&!/adapter/i.test(e.message||''))return;toast(errMsg(e,rec))});
 }
 
@@ -734,7 +772,7 @@ function sensorCard(rec){
       :`<div class="bv"><span>${rec.battery}</span><small>%</small></div>`}
       <div class="cell" role="img" aria-label="Battery ${rec.battery??'unknown'}%"><i style="--w:${rec.battery??0}%"></i></div>
       <button type="button" class="pill primary check" data-act="check" ${b?'disabled':''}>${b?'Checking…':'Check'}</button></div>
-    ${b?`<div class="status"><span class="spin" aria-hidden="true"></span>${esc(b)}</div>`:err?`<div class="status err">${esc(err.msg)} <span class="when">(${esc(ago(err.at))})</span></div>`:''}
+    ${b?`<div class="status"><span class="spin" aria-hidden="true"></span>${esc(b)}</div>`:err?`<div class="status err">${esc(err.msg)} <span class="when">(${esc(ago(err.at))})</span>${err.pick?` <button type="button" class="link" data-act="pick">Find it in the Bluetooth list</button>`:''}</div>`:''}
     ${!b&&isOld(rec)?`<div class="status old">This reading is ${esc(ago(rec.checkedAt).replace(/ ago$/,''))} old. Check it before you ride.</div>`:''}
     <div class="meta">${rec.checkedAt?`Checked <b>${esc(ago(rec.checkedAt))}</b>`:'Never read'}${tr?` · ${esc(tr)}`:''} · <span class="reconn">${devs.has(rec.id)?'✓ reconnects directly':'opens the Bluetooth list'}</span>${rec.kind==='power'?'<br>Dual-sided meter? Usually shows the main side only.':''}${meta?`<span class="detail"><br>${meta}</span>`:''}</div>
   </div>`;
@@ -886,6 +924,7 @@ $('cards').addEventListener('click',async e=>{
   const card=a.closest('.sensor');if(!card)return;
   const rec=sensors.find(s=>s.id===card.dataset.id);if(!rec)return;
   if(act==='check')checkSaved(rec);
+  else if(act==='pick')pickSaved(rec);
   else if(act==='rename'){editing=rec.id;draft={name:rec.name,kind:rec.kind,bikeIds:bikeIdsOf(rec)};render.focused=false;removing=null;render()}
   else if(act==='cancel'){editing=null;draft=null;render()}
   else if(act==='save')saveEdit(rec);
@@ -1003,8 +1042,8 @@ function mockBluetooth(){
     ['RDR9250 A1B2',[U.sbi,U.battery,U.dis],18,'SHIMANO','RD-R9250'],['SPD-BLE 0123',[U.csc,U.battery],64,'Wahoo','RPM Speed'],
     ['ASSIOMA34567R',[U.power,U.csc,U.battery,U.dis],91,'Favero','Assioma DUO'],['KICKR CORE 5D1F',[U.ftms,U.power,U.dis],null,'Wahoo','KICKR CORE']];
   const levels=new Map();let next=0;
-  const make=([name,svcs,lvl,maker,model],i)=>{const id='demo-'+i;if(!levels.has(id))levels.set(id,lvl);const dev={id,name,gatt:{connected:false,
-    connect:()=>new Promise((r,j)=>setTimeout(()=>{if(params.has('fail')&&/^SPD/.test(name))return j(Object.assign(new Error('GATT Server is disconnected.'),{name:'NetworkError'}));dev.gatt.connected=true;r(server)},500+Math.random()*700)),disconnect(){dev.gatt.connected=false}}};
+  const make=([name,svcs,lvl,maker,model],i)=>{const id='demo-'+i;if(!levels.has(id))levels.set(id,lvl);const dev=Object.assign(new EventTarget(),{id,name});dev.watchAdvertisements=async()=>{window.__watch=(window.__watch||0)+1;setTimeout(()=>dev.dispatchEvent(new Event('advertisementreceived')),300)};dev.gatt={connected:false,
+    connect:()=>new Promise((r,j)=>setTimeout(()=>{if(params.has('fail')&&/^SPD/.test(name))return j(Object.assign(new Error('GATT Server is disconnected.'),{name:'NetworkError'}));dev.gatt.connected=true;r(server)},500+Math.random()*700)),disconnect(){dev.gatt.connected=false}};
     const val=v=>({getUint8:()=>v,buffer:new TextEncoder().encode(v).buffer,byteLength:String(v).length});
     const svc=u=>({uuid:u,getCharacteristic:async c=>{
       if(u===U.battery&&c===U.level){let l=levels.get(id);if(l!=null){l=Math.max(0,l-Math.round(Math.random()*2));levels.set(id,l)}return {readValue:async()=>({getUint8:()=>l})}}
@@ -1016,7 +1055,7 @@ function mockBluetooth(){
   return {
     getAvailability:async()=>true,
     getDevices:async()=>params.has('remember')?all:[],
-    requestDevice:opts=>new Promise((res,rej)=>setTimeout(()=>{
+    requestDevice:opts=>new Promise((res,rej)=>setTimeout(()=>{window.__picks=(window.__picks||0)+1;
       const want=opts.filters&&opts.filters.length===1&&opts.filters[0].name;
       if(want){const d=all.find(x=>x.name===want);return d?res(d):rej(Object.assign(new Error('User cancelled the requestDevice() chooser.'),{name:'NotFoundError'}))}
       const free=all.filter(d=>!sensors.some(s=>s.id===d.id));
