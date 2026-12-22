@@ -203,6 +203,9 @@ button:focus-visible,input:focus-visible{outline:3px solid rgba(47,91,234,.45);o
 
 .status.old{color:var(--mid);font-weight:700}
 .status .when{font-weight:500;color:var(--muted)}
+.diag{margin-top:.35rem;color:var(--muted);font-weight:500}
+.diag summary{cursor:pointer;font-weight:700}
+.diag pre{white-space:pre-wrap;font:11px/1.45 ui-monospace,Menlo,monospace;background:var(--sub);border:1px solid var(--line);border-radius:10px;padding:.5rem .6rem;margin:.35rem 0;max-height:14rem;overflow:auto}
 .status button.link{border:0;background:none;padding:0;color:var(--readout);font-weight:800;text-decoration:underline;cursor:pointer;font-size:inherit}
 .status.err{display:block}
 .warn code{font-weight:800;background:rgba(127,127,127,.18);padding:0 .3rem;border-radius:5px}
@@ -416,7 +419,7 @@ button:focus-visible,input:focus-visible{outline:3px solid rgba(47,91,234,.45);o
   <div class="toast" id="toast" role="status"></div>
 
   <footer class="site-foot">
-    <p>&copy; <span id="foot-year">2026</span> stealthcycle &middot; Sensor Battery Check</p>
+    <p>&copy; <span id="foot-year">2026</span> stealthcycle &middot; Sensor Battery Check &middot; version <span id="app-ver"></span></p>
     <p>Uses the standard Bluetooth Battery Service through Web Bluetooth.</p>
     <p>Battery percentages come from each sensor and some report in steps (for example 20% at a time).</p>
     <p><a href="https://github.com/stealthcycle/sensor-battery-check/issues" target="_blank" rel="noopener">Report a problem or suggest a sensor</a></p>
@@ -464,6 +467,7 @@ const KINDS={
   other:{label:'Other sensor',color:'#5D6783',icon:'<path d="M7 7l10 10-5 5V2l5 5L7 17"/>'}
 };
 const KIND_ORDER=['hr','speed','power','radar','shifting','trainer','other'];
+const APP_VERSION='2026-12-23';
 let LOW=20;const MID=50,HIST_MAX=200,STALE_DAYS=30,OLD_DAYS=7,CONNECT_S=20;
 try{const l=+localStorage.getItem('sbc-low');if([10,20,30].includes(l))LOW=l}catch(e){}
 const isOld=s=>s.checkedAt&&Date.now()-s.checkedAt>OLD_DAYS*86400000;
@@ -586,33 +590,46 @@ function waitForAdvert(device,ms){
   });
 }
 async function connectGatt(device,onWait){
-  if(!device.watchAdvertisements)return withTimeout(device.gatt.connect(),CONNECT_S*1000);
-  try{return await withTimeout(device.gatt.connect(),8000)}
+  note('Connecting'+(device.gatt.connected?' (already connected)':''));
+  if(!device.watchAdvertisements){
+    try{const sv=await withTimeout(device.gatt.connect(),CONNECT_S*1000);note('Connected');return sv}catch(e){note('Connect failed: '+eStr(e));throw e}
+  }
+  try{const sv=await withTimeout(device.gatt.connect(),8000);note('Connected');return sv}
   catch(e){
+    note('Connect failed: '+eStr(e));
     if(e&&e.name==='SecurityError')throw e;
     if(onWait)onWait();
-    await waitForAdvert(device,CONNECT_S*1000);
-    return withTimeout(device.gatt.connect(),10000);
+    note('Waiting to hear the sensor advertise');
+    try{await waitForAdvert(device,CONNECT_S*1000);note('Heard it')}catch(x){note('Not heard: '+eStr(x));throw x}
+    try{const sv=await withTimeout(device.gatt.connect(),10000);note('Connected');return sv}catch(x){note('Connect failed: '+eStr(x));throw x}
   }
 }
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+// Step-by-step notes for the current check, shown under "Details" on a card when a check fails.
+let diag=[];const t0={v:0};
+const note=m=>diag.push(`${((Date.now()-t0.v)/1000).toFixed(1)}s ${m}`);
+const eStr=e=>`${e&&e.name||'Error'}: ${e&&e.message||e}`;
+const UNAME={[U.battery]:'battery',[U.dis]:'device info',[U.hr]:'heart rate',[U.csc]:'speed/cadence',[U.power]:'power',[U.ftms]:'trainer',[U.rsc]:'running',[U.radar]:'Varia radar',[U.sbi]:'Shimano'};
 // Read the Battery Level, trying up to 3 times. Sensors often refuse the first read right after
 // connecting, or drop the link while they stream to a bike computer, so between tries we wait,
 // reconnect if needed, and fall back to a battery notification when the sensor offers one.
 async function readBattery(device,server){
   let err=null,missing=false;
   for(let i=0;i<3;i++){
+    note(`Battery try ${i+1}`+(device.gatt.connected?'':' (link dropped, reconnecting)'));
     try{
       if(!device.gatt.connected)server=await withTimeout(device.gatt.connect(),10000);
       const bs=await server.getPrimaryService(U.battery);
       const ch=await bs.getCharacteristic(U.level);
       try{
         const n=(await withTimeout(ch.readValue(),6000)).getUint8(0);
+        note(`Read ${n}`);
         if(n<=100)return {level:n,server};
         err=new Error(`the sensor sent ${n}, which isn't a percentage`);
       }catch(e){
-        err=e;
+        err=e;note('Read failed: '+eStr(e));
         if(ch.properties&&ch.properties.notify){
+          note('Waiting for a battery notification');
           const n=await new Promise((res,rej)=>{
             const t=setTimeout(()=>rej(Object.assign(new Error('no battery update arrived'),{name:'TimeoutError'})),5000);
             ch.addEventListener('characteristicvaluechanged',ev=>{clearTimeout(t);res(ev.target.value.getUint8(0))},{once:true});
@@ -622,7 +639,7 @@ async function readBattery(device,server){
         }
       }
     }catch(e){
-      err=e;
+      err=e;note('Failed: '+eStr(e));
       // No battery service at all: retrying won't help.
       if(e&&e.name==='NotFoundError'&&device.gatt.connected){missing=true;break}
     }
@@ -635,7 +652,7 @@ async function readDevice(device,onWait){
   let server=await connectGatt(device,onWait);
   try{
     let svcs=[];
-    try{svcs=(await server.getPrimaryServices()).map(s=>s.uuid.toLowerCase())}catch(e){}
+    try{svcs=(await server.getPrimaryServices()).map(s=>s.uuid.toLowerCase());note('Services: '+(svcs.map(u=>UNAME[u]||u.slice(0,8)).join(', ')||'none allowed'))}catch(e){note('Listing services failed: '+eStr(e))}
     const br=await readBattery(device,server);server=br.server;
     const level=br.level;
     const info={};
@@ -651,6 +668,7 @@ async function readDevice(device,onWait){
 
 async function check(rec,device){
   busy.set(rec.id,'Connecting… (up to 20 seconds)');errs.delete(rec.id);render();
+  diag=[];t0.v=Date.now();note(`Check "${rec.name}" (${rec.btName||'no Bluetooth name'}), app ${APP_VERSION}, ${navigator.userAgent.match(/(Chrome|Edg|Bluefy)\/[\d.]+/)?.[0]||'browser'}`);
   let result='fail';
   try{
     let r;
@@ -673,12 +691,12 @@ async function check(rec,device){
     else{
       const why=berr?` (${berr.name&&berr.name!=='Error'?berr.name+': ':''}${berr.message||'no details'})`:'';
       errs.set(rec.id,{msg:missing?'Connected, but this sensor doesn\'t offer the standard battery level.'
-        :`Connected, but the battery reading failed 3 times${why}. If a bike computer or app is connected to this sensor, turn it off and try again.`,at:Date.now()});
+        :`Connected, but the battery reading failed 3 times${why}. If a bike computer or app is connected to this sensor, turn it off and try again.`,at:Date.now(),log:diag.slice()});
       result='nobatt';toast(`"${rec.name}" connected but didn't send its battery level`)}
     await saveSensor(rec);
     if(level!=null)toast(`${rec.name}: ${level}%`);
   }catch(e){
-    errs.set(rec.id,{msg:errMsg(e,rec),at:Date.now(),pick:true});
+    errs.set(rec.id,{msg:errMsg(e,rec),at:Date.now(),pick:true,log:diag.slice()});
     toast(`Couldn't read "${rec.name}". Its card says what to try.`);
   }finally{busy.delete(rec.id);if(lastRun&&lastRun.pick.includes(rec.id)){lastRun.pick=lastRun.pick.filter(x=>x!==rec.id);lastRun[result].push(rec.id)}render()}
   return result;
@@ -863,7 +881,7 @@ function sensorCard(rec){
       :`<div class="bv"><span>${rec.battery}</span><small>%</small></div>`}
       <div class="cell" role="img" aria-label="Battery ${rec.battery??'unknown'}%"><i style="--w:${rec.battery??0}%"></i></div>
       <button type="button" class="pill primary check" data-act="check" ${b?'disabled':''}>${b?'Checking…':'Check'}</button></div>
-    ${b?`<div class="status"><span class="spin" aria-hidden="true"></span>${esc(b)}</div>`:err?`<div class="status err">${esc(err.msg)} <span class="when">(${esc(ago(err.at))})</span>${err.pick?` <button type="button" class="link" data-act="pick">Find it in the Bluetooth list</button>`:''}${err.pickAll?` <button type="button" class="link" data-act="pickall">Show every nearby device</button>`:''}</div>`:''}
+    ${b?`<div class="status"><span class="spin" aria-hidden="true"></span>${esc(b)}</div>`:err?`<div class="status err">${esc(err.msg)} <span class="when">(${esc(ago(err.at))})</span>${err.pick?` <button type="button" class="link" data-act="pick">Find it in the Bluetooth list</button>`:''}${err.pickAll?` <button type="button" class="link" data-act="pickall">Show every nearby device</button>`:''}${err.log?`<details class="diag"><summary>Details</summary><pre>${esc(err.log.join('\n'))}</pre><button type="button" class="link" data-act="copylog">Copy details</button></details>`:''}</div>`:''}
     ${!b&&isOld(rec)?`<div class="status old">This reading is ${esc(ago(rec.checkedAt).replace(/ ago$/,''))} old. Check it before you ride.</div>`:''}
     <div class="meta">${rec.checkedAt?`Checked <b>${esc(ago(rec.checkedAt))}</b>`:'Never read'}${tr?` · ${esc(tr)}`:''} · <span class="reconn">${devs.has(rec.id)?'✓ reconnects directly':canRemember()?'opens the Bluetooth list':'pick it once per visit'}</span>${rec.kind==='power'?'<br>Dual-sided meter? Usually shows the main side only.':''}${meta?`<span class="detail"><br>${meta}</span>`:''}</div>
   </div>`;
@@ -1024,6 +1042,7 @@ $('cards').addEventListener('click',async e=>{
   if(act==='check')checkSaved(rec);
   else if(act==='pick')pickSaved(rec);
   else if(act==='pickall')pickSaved(rec,true);
+  else if(act==='copylog'){const er=errs.get(rec.id);try{await navigator.clipboard.writeText((er.log||[]).join('\n'));toast('Details copied')}catch(x){toast('Copy not allowed here')}}
   else if(act==='rename'){editing=rec.id;draft={name:rec.name,kind:rec.kind,bikeIds:bikeIdsOf(rec)};render.focused=false;removing=null;render()}
   else if(act==='cancel'){editing=null;draft=null;render()}
   else if(act==='save')saveEdit(rec);
@@ -1132,7 +1151,7 @@ $('btn-help').addEventListener('click',()=>{pop.classList.add('show');$('pop-clo
 $('pop-close').addEventListener('click',()=>pop.classList.remove('show'));
 pop.addEventListener('click',e=>{if(e.target===pop)pop.classList.remove('show')});
 document.addEventListener('keydown',e=>{if(e.key==='Escape')pop.classList.remove('show')});
-try{$('foot-year').textContent=new Date().getFullYear()}catch(e){}
+try{$('foot-year').textContent=new Date().getFullYear();$('app-ver').textContent=APP_VERSION}catch(e){}
 setInterval(()=>{if(!editing&&!editingBike&&!addingBike&&!document.hidden)render()},60000);
 
 // ---------- Simulated sensors for the demo ----------
