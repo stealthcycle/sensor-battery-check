@@ -595,13 +595,49 @@ async function connectGatt(device,onWait){
     return withTimeout(device.gatt.connect(),10000);
   }
 }
+const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+// Read the Battery Level, trying up to 3 times. Sensors often refuse the first read right after
+// connecting, or drop the link while they stream to a bike computer, so between tries we wait,
+// reconnect if needed, and fall back to a battery notification when the sensor offers one.
+async function readBattery(device,server){
+  let err=null,missing=false;
+  for(let i=0;i<3;i++){
+    try{
+      if(!device.gatt.connected)server=await withTimeout(device.gatt.connect(),10000);
+      const bs=await server.getPrimaryService(U.battery);
+      const ch=await bs.getCharacteristic(U.level);
+      try{
+        const n=(await withTimeout(ch.readValue(),6000)).getUint8(0);
+        if(n<=100)return {level:n,server};
+        err=new Error(`the sensor sent ${n}, which isn't a percentage`);
+      }catch(e){
+        err=e;
+        if(ch.properties&&ch.properties.notify){
+          const n=await new Promise((res,rej)=>{
+            const t=setTimeout(()=>rej(Object.assign(new Error('no battery update arrived'),{name:'TimeoutError'})),5000);
+            ch.addEventListener('characteristicvaluechanged',ev=>{clearTimeout(t);res(ev.target.value.getUint8(0))},{once:true});
+            ch.startNotifications().catch(x=>{clearTimeout(t);rej(x)});
+          });
+          if(n<=100)return {level:n,server};
+        }
+      }
+    }catch(e){
+      err=e;
+      // No battery service at all: retrying won't help.
+      if(e&&e.name==='NotFoundError'&&device.gatt.connected){missing=true;break}
+    }
+    if(i<2)await sleep(700*(i+1));
+  }
+  return {level:null,err,missing,server};
+}
+
 async function readDevice(device,onWait){
-  const server=await connectGatt(device,onWait);
+  let server=await connectGatt(device,onWait);
   try{
     let svcs=[];
     try{svcs=(await server.getPrimaryServices()).map(s=>s.uuid.toLowerCase())}catch(e){}
-    let level=null;
-    try{const bs=await server.getPrimaryService(U.battery);const ch=await bs.getCharacteristic(U.level);const v=await withTimeout(ch.readValue(),8000);const n=v.getUint8(0);if(n>=0&&n<=100)level=n}catch(e){}
+    const br=await readBattery(device,server);server=br.server;
+    const level=br.level;
     const info={};
     try{
       const ds=await server.getPrimaryService(U.dis),dec=new TextDecoder();
@@ -609,7 +645,7 @@ async function readDevice(device,onWait){
         try{const c=await ds.getCharacteristic(u);const t=dec.decode(await withTimeout(c.readValue(),4000)).replace(/\0+$/,'').trim();if(t)info[k]=t.slice(0,40)}catch(e){}
       }
     }catch(e){}
-    return {svcs,level,info};
+    return {svcs,level,info,berr:br.err,missing:br.missing};
   }finally{try{device.gatt.disconnect()}catch(e){}}
 }
 
@@ -627,14 +663,18 @@ async function check(rec,device){
       await new Promise(x=>setTimeout(x,1500));
       r=await readDevice(device);
     }
-    const {svcs,level,info}=r;
+    const {svcs,level,info,berr,missing}=r;
     if(device.name&&device.name!==rec.btName)rec.btName=device.name;
     if(svcs.length)rec.services=svcs;
     if(!rec.kindSet)rec.kind=detectKind(rec.btName,svcs);
     Object.assign(rec,info);
     rec.seenAt=Date.now();
     if(level!=null){rec.battery=level;rec.checkedAt=rec.seenAt;await addReading(rec,level);result='ok'}
-    else{errs.set(rec.id,{msg:'Connected, but this sensor didn\'t share its battery level this time. Try Check again in a moment.',at:Date.now()});result='nobatt';toast(`"${rec.name}" connected but didn't send its battery level`)}
+    else{
+      const why=berr?` (${berr.name&&berr.name!=='Error'?berr.name+': ':''}${berr.message||'no details'})`:'';
+      errs.set(rec.id,{msg:missing?'Connected, but this sensor doesn\'t offer the standard battery level.'
+        :`Connected, but the battery reading failed 3 times${why}. If a bike computer or app is connected to this sensor, turn it off and try again.`,at:Date.now()});
+      result='nobatt';toast(`"${rec.name}" connected but didn't send its battery level`)}
     await saveSensor(rec);
     if(level!=null)toast(`${rec.name}: ${level}%`);
   }catch(e){
@@ -1106,6 +1146,7 @@ function mockBluetooth(){
     connect:()=>new Promise((r,j)=>setTimeout(()=>{if(params.has('fail')&&/^SPD/.test(name))return j(Object.assign(new Error('GATT Server is disconnected.'),{name:'NetworkError'}));dev.gatt.connected=true;r(server)},500+Math.random()*700)),disconnect(){dev.gatt.connected=false}};
     const val=v=>({getUint8:()=>v,buffer:new TextEncoder().encode(v).buffer,byteLength:String(v).length});
     const svc=u=>({uuid:u,getCharacteristic:async c=>{
+      if(u===U.battery&&c===U.level&&(params.has('flakyall')||params.has('flaky')&&(dev._fl=(dev._fl||0)+1)<=2)){return {properties:{notify:false},readValue:async()=>{throw Object.assign(new Error('GATT operation failed for unknown reason.'),{name:'NotSupportedError'})}}}
       if(u===U.battery&&c===U.level){let l=levels.get(id);if(l!=null){l=Math.max(0,l-Math.round(Math.random()*2));levels.set(id,l)}return {readValue:async()=>({getUint8:()=>l})}}
       if(u===U.dis){const t={[U.maker]:maker,[U.model]:model,[U.fw]:'2.1.'+i}[c];if(t)return {readValue:async()=>new DataView(new TextEncoder().encode(t).buffer)}}
       throw Object.assign(new Error('Not found'),{name:'NotFoundError'})}});
