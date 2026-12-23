@@ -787,7 +787,7 @@ async function addSensor(){
       if(mine.length>1){await DB.del('readings',mine[0].n);readings.splice(readings.indexOf(mine[0]),1);render()}}
   }
   if(!isNew)return toast(`"${rec.name}" is already saved, so its card was updated`);
-  if(rec.pending){delete rec.pending;if(res==='ok'||!isNew)await saveSensor(rec)}
+  if(rec.pending){delete rec.pending;if(res==='ok'||!isNew)await saveSensor(rec);render()}
   // All or nothing: a new sensor is only kept if it gave its battery level.
   const twinFirst=rec.btName&&sensors.find(o=>o!==rec&&o.btName===rec.btName);
   if(res!=='ok'&&!twinFirst){
