@@ -467,7 +467,7 @@ const KINDS={
   other:{label:'Other sensor',color:'#5D6783',icon:'<path d="M7 7l10 10-5 5V2l5 5L7 17"/>'}
 };
 const KIND_ORDER=['hr','speed','power','radar','shifting','trainer','other'];
-const APP_VERSION='2026-12-23c';
+const APP_VERSION='2026-12-23d';
 let LOW=20;const MID=50,HIST_MAX=200,STALE_DAYS=30,OLD_DAYS=7,CONNECT_S=20;
 try{const l=+localStorage.getItem('sbc-low');if([10,20,30].includes(l))LOW=l}catch(e){}
 const isOld=s=>s.checkedAt&&Date.now()-s.checkedAt>OLD_DAYS*86400000;
@@ -621,6 +621,7 @@ async function readBattery(device,server){
       if(!device.gatt.connected)server=await withTimeout(device.gatt.connect(),10000);
       const bs=await server.getPrimaryService(U.battery);
       const ch=await bs.getCharacteristic(U.level);
+      if(i===0&&ch.properties)note('Battery level supports: '+(['read','notify','indicate'].filter(k=>ch.properties[k]).join(', ')||'nothing listed'));
       try{
         // Some sensors (e.g. Magene radars) take well over 6 s to answer the first read.
         const n=(await withTimeout(ch.readValue(),[15000,15000,20000][i])).getUint8(0);
@@ -674,9 +675,10 @@ async function readDevice(device,onWait){
   }finally{try{device.gatt.disconnect()}catch(e){}}
 }
 
-async function check(rec,device){
+async function check(rec,device,how){
   busy.set(rec.id,'Connecting… (up to 20 seconds)');errs.delete(rec.id);render();
   diag=[];t0.v=Date.now();note(`Check "${rec.name}" (${rec.btName||'no Bluetooth name'}), app ${APP_VERSION}, ${navigator.userAgent.match(/(Chrome|Edg|Bluefy)\/[\d.]+/)?.[0]||'browser'}`);
+  note(how||'Using the remembered device'+(rec.freshPick?' (flagged to use the list)':''));
   let result='fail';
   try{
     let r;
@@ -733,7 +735,7 @@ async function addSensor(){
     sensors.push(rec);await saveSensor(rec);
   }
   view='sensors';
-  await check(rec,device);
+  await check(rec,device,'Picked from the Bluetooth list (Add sensor)');
   if(!isNew)return toast(`"${rec.name}" is already saved, so its card was updated`);
   // Chrome may give a sensor you already saved a new id. If its Bluetooth name matches a
   // saved sensor, update that card instead of keeping a second copy.
@@ -800,9 +802,9 @@ function pickSaved(rec,showAll){
   const opts=filters.length?{filters,optionalServices:OPT}:{acceptAllDevices:true,optionalServices:OPT};
   BT.requestDevice(opts).then(async device=>{
     devs.set(device.id,device);errs.delete(rec.id);
-    if(device.id===rec.id){await check(rec,device);return}
+    if(device.id===rec.id){await check(rec,device,'Picked from the Bluetooth list');return}
     const other=sensors.find(x=>x.id===device.id);
-    if(other){toast(`That was "${other.name}", not "${rec.name}". Checking it anyway.`);await check(other,device);return}
+    if(other){toast(`That was "${other.name}", not "${rec.name}". Checking it anyway.`);await check(other,device,'Picked from the Bluetooth list');return}
     // Chrome gives a sensor a new id when it forgets it. You picked this device for this card,
     // so it becomes this sensor again and keeps its name, bikes and history.
     const old=rec.id;await DB.del('sensors',old);
@@ -810,7 +812,7 @@ function pickSaved(rec,showAll){
     busy.delete(old);errs.delete(old);devs.delete(old);
     if(lastRun&&lastRun.pick.includes(old))lastRun.pick=lastRun.pick.map(x=>x===old?device.id:x);
     rec.id=device.id;if(device.name)rec.btName=device.name;await saveSensor(rec);
-    await check(rec,device);
+    await check(rec,device,'Picked from the Bluetooth list (new device id)');
   }).catch(e=>{
     if(e&&e.name==='NotFoundError'&&!/adapter/i.test(e.message||'')){
       if(mode!=='all'){errs.set(rec.id,{msg:`Not in the list? This sensor may not advertise its name or services while it's waking up.`,at:Date.now(),pickAll:true});render()}
