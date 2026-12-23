@@ -467,7 +467,7 @@ const KINDS={
   other:{label:'Other sensor',color:'#5D6783',icon:'<path d="M7 7l10 10-5 5V2l5 5L7 17"/>'}
 };
 const KIND_ORDER=['hr','speed','power','radar','shifting','trainer','other'];
-const APP_VERSION='2026-12-23b';
+const APP_VERSION='2026-12-23c';
 let LOW=20;const MID=50,HIST_MAX=200,STALE_DAYS=30,OLD_DAYS=7,CONNECT_S=20;
 try{const l=+localStorage.getItem('sbc-low');if([10,20,30].includes(l))LOW=l}catch(e){}
 const isOld=s=>s.checkedAt&&Date.now()-s.checkedAt>OLD_DAYS*86400000;
@@ -696,6 +696,13 @@ async function check(rec,device){
     Object.assign(rec,info);
     rec.seenAt=Date.now();
     if(level!=null){rec.battery=level;rec.checkedAt=rec.seenAt;await addReading(rec,level);result='ok'}
+    else if(berr&&berr.name==='TimeoutError'&&!missing){
+      // Seen with Magene radars on Android: the first read after picking the sensor from the
+      // Bluetooth list works, but later reads on the same remembered device never get an answer.
+      // From now on, Check picks this sensor from the list first.
+      rec.freshPick=true;
+      errs.set(rec.id,{msg:'Connected, but the sensor never answered the battery request. Some sensors (Magene radars, for example) only answer right after you pick them from the Bluetooth list, so Check will open the list for this one from now on.',at:Date.now(),pick:true,log:diag.slice()});
+      result='nobatt';toast(`"${rec.name}" didn't answer. Pick it from the Bluetooth list.`)}
     else{
       const why=berr?` (${berr.name&&berr.name!=='Error'?berr.name+': ':''}${berr.message||'no details'})`:'';
       errs.set(rec.id,{msg:missing?'Connected, but this sensor doesn\'t offer the standard battery level.'
@@ -756,6 +763,7 @@ async function mergeInto(keep,fresh){
 
 async function checkSaved(rec){
   if(busy.has(rec.id))return;
+  if(rec.freshPick){devs.delete(rec.id);pickSaved(rec);return}
   let known=devs.get(rec.id);
   // Ask the browser for devices it already allowed, so a saved sensor reconnects without the list.
   if(!known&&BT&&BT.getDevices){
@@ -815,8 +823,8 @@ function pickSaved(rec,showAll){
 async function checkAll(list){
   list=list||sensors.filter(inFilter);
   if(!list.length){addSensor();return}
-  const ready=list.filter(s=>devs.has(s.id)&&!busy.has(s.id));
-  const rest=list.filter(s=>!devs.has(s.id));
+  const ready=list.filter(s=>devs.has(s.id)&&!s.freshPick&&!busy.has(s.id));
+  const rest=list.filter(s=>!devs.has(s.id)||s.freshPick);
   lastRun={at:Date.now(),total:list.length,ok:[],nobatt:[],fail:[],pick:rest.map(s=>s.id),running:true};
   // A browser list can only open from a tap, so the first sensor that needs it uses this tap.
   if(!ready.length&&rest.length){lastRun.running=false;checkSaved(rest[0]);render();return}
@@ -891,7 +899,7 @@ function sensorCard(rec){
       <button type="button" class="pill primary check" data-act="check" ${b?'disabled':''}>${b?'Checking…':'Check'}</button></div>
     ${b?`<div class="status"><span class="spin" aria-hidden="true"></span>${esc(b)}</div>`:err?`<div class="status err">${esc(err.msg)} <span class="when">(${esc(ago(err.at))})</span>${err.pick?` <button type="button" class="link" data-act="pick">Find it in the Bluetooth list</button>`:''}${err.pickAll?` <button type="button" class="link" data-act="pickall">Show every nearby device</button>`:''}${err.log?`<details class="diag"><summary>Details</summary><pre>${esc(err.log.join('\n'))}</pre><button type="button" class="link" data-act="copylog">Copy details</button></details>`:''}</div>`:''}
     ${!b&&isOld(rec)?`<div class="status old">This reading is ${esc(ago(rec.checkedAt).replace(/ ago$/,''))} old. Check it before you ride.</div>`:''}
-    <div class="meta">${rec.checkedAt?`Checked <b>${esc(ago(rec.checkedAt))}</b>`:'Never read'}${tr?` · ${esc(tr)}`:''} · <span class="reconn">${devs.has(rec.id)?'✓ reconnects directly':canRemember()?'opens the Bluetooth list':'pick it once per visit'}</span>${rec.kind==='power'?'<br>Dual-sided meter? Usually shows the main side only.':''}${meta?`<span class="detail"><br>${meta}</span>`:''}</div>
+    <div class="meta">${rec.checkedAt?`Checked <b>${esc(ago(rec.checkedAt))}</b>`:'Never read'}${tr?` · ${esc(tr)}`:''} · <span class="reconn">${rec.freshPick?'opens the Bluetooth list (this sensor needs it)':devs.has(rec.id)?'✓ reconnects directly':canRemember()?'opens the Bluetooth list':'pick it once per visit'}</span>${rec.kind==='power'?'<br>Dual-sided meter? Usually shows the main side only.':''}${meta?`<span class="detail"><br>${meta}</span>`:''}</div>
   </div>`;
 }
 
@@ -1174,6 +1182,7 @@ function mockBluetooth(){
     const val=v=>({getUint8:()=>v,buffer:new TextEncoder().encode(v).buffer,byteLength:String(v).length});
     const svc=u=>({uuid:u,getCharacteristic:async c=>{
       if(u===U.battery&&c===U.level&&(params.has('flakyall')||params.has('flaky')&&(dev._fl=(dev._fl||0)+1)<=2)){return {properties:{notify:false},readValue:async()=>{throw Object.assign(new Error('GATT operation failed for unknown reason.'),{name:'NotSupportedError'})}}}
+      if(u===U.battery&&c===U.level&&params.has('pickonly')){const l=levels.get(id);return {properties:{notify:false},readValue:()=>{if(!dev._picked)return new Promise(()=>{});dev._picked=false;return Promise.resolve({getUint8:()=>l})}}}
       if(u===U.battery&&c===U.level&&(params.has('slow')||params.has('stuck'))){return {properties:{notify:true},startNotifications:async()=>{throw Object.assign(new Error('GATT operation already in progress.'),{name:'NetworkError'})},addEventListener(){},
         readValue:()=>{if(dev._busy)return Promise.reject(Object.assign(new Error('GATT operation already in progress.'),{name:'NetworkError'}));
           const first=!dev._tried;dev._tried=true;const l=levels.get(id);
@@ -1190,11 +1199,11 @@ function mockBluetooth(){
     getDevices:async()=>params.has('remember')?all:[],
     requestDevice:opts=>new Promise((res,rej)=>setTimeout(()=>{window.__picks=(window.__picks||0)+1;
       const nf=opts.filters&&opts.filters.find(f=>f.name);const want=nf&&nf.name;
-      if(opts.filters&&!want){const m=all.find(d=>!sensors.some(s=>s.id===d.id)&&opts.filters.some(f=>(f.namePrefix&&d.name.startsWith(f.namePrefix))||(f.services&&f.services.every(u=>pool[+d.id.split('-')[1]][1].includes(u)))));if(m)return res(m)}
-      if(want){const d=all.find(x=>x.name===want);return d?res(d):rej(Object.assign(new Error('User cancelled the requestDevice() chooser.'),{name:'NotFoundError'}))}
+      if(opts.filters&&!want){const m=all.find(d=>!sensors.some(s=>s.id===d.id)&&opts.filters.some(f=>(f.namePrefix&&d.name.startsWith(f.namePrefix))||(f.services&&f.services.every(u=>pool[+d.id.split('-')[1]][1].includes(u)))));if(m){m._picked=true;return res(m)}}
+      if(want){const d=all.find(x=>x.name===want);if(d)d._picked=true;return d?res(d):rej(Object.assign(new Error('User cancelled the requestDevice() chooser.'),{name:'NotFoundError'}))}
       const free=all.filter(d=>!sensors.some(s=>s.id===d.id));
       if(!free.length)return rej(Object.assign(new Error('User cancelled the requestDevice() chooser.'),{name:'NotFoundError'}));
-      res(free[next++%free.length]);
+      const pk=free[next++%free.length];pk._picked=true;res(pk);
     },400))
   };
 }

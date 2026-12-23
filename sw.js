@@ -1,6 +1,6 @@
 // Offline support: the app shell is cached on install; pages are network-first so updates show
 // as soon as you're online, and Google Fonts are cached after first use.
-const CACHE = 'sensor-battery-v3';
+const CACHE = 'sensor-battery-v4';
 const SHELL = ['./', './index.html', './manifest.webmanifest', './icons/icon-192.png', './icons/icon-512.png', './icons/maskable-512.png', './icons/apple-touch-icon.png', './icons/favicon-32.png'];
 
 self.addEventListener('install', e => {
