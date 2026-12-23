@@ -467,7 +467,7 @@ const KINDS={
   other:{label:'Other sensor',color:'#5D6783',icon:'<path d="M7 7l10 10-5 5V2l5 5L7 17"/>'}
 };
 const KIND_ORDER=['hr','speed','power','radar','shifting','trainer','other'];
-const APP_VERSION='2026-12-23';
+const APP_VERSION='2026-12-23b';
 let LOW=20;const MID=50,HIST_MAX=200,STALE_DAYS=30,OLD_DAYS=7,CONNECT_S=20;
 try{const l=+localStorage.getItem('sbc-low');if([10,20,30].includes(l))LOW=l}catch(e){}
 const isOld=s=>s.checkedAt&&Date.now()-s.checkedAt>OLD_DAYS*86400000;
@@ -622,12 +622,20 @@ async function readBattery(device,server){
       const bs=await server.getPrimaryService(U.battery);
       const ch=await bs.getCharacteristic(U.level);
       try{
-        const n=(await withTimeout(ch.readValue(),6000)).getUint8(0);
+        // Some sensors (e.g. Magene radars) take well over 6 s to answer the first read.
+        const n=(await withTimeout(ch.readValue(),[15000,15000,20000][i])).getUint8(0);
         note(`Read ${n}`);
         if(n<=100)return {level:n,server};
         err=new Error(`the sensor sent ${n}, which isn't a percentage`);
       }catch(e){
         err=e;note('Read failed: '+eStr(e));
+        // A read that timed out is still pending inside the browser, and every later request on
+        // this link fails with "GATT operation already in progress". Drop the link and start fresh.
+        if(e&&(e.name==='TimeoutError'||/in progress/i.test(e.message||''))){
+          if(i<2){note('Resetting the connection');try{device.gatt.disconnect()}catch(x){}await sleep(1200);
+            try{server=await withTimeout(device.gatt.connect(),15000);note('Reconnected')}catch(x){note('Reconnect failed: '+eStr(x))}}
+          continue;
+        }
         if(ch.properties&&ch.properties.notify){
           note('Waiting for a battery notification');
           const n=await new Promise((res,rej)=>{
@@ -1162,10 +1170,15 @@ function mockBluetooth(){
     ['ASSIOMA34567R',[U.power,U.csc,U.battery,U.dis],91,'Favero','Assioma DUO'],['KICKR CORE 5D1F',[U.ftms,U.power,U.dis],null,'Wahoo','KICKR CORE']];
   const levels=new Map();let next=0;
   const make=([name,svcs,lvl,maker,model],i)=>{const id='demo-'+i+(params.has('newids')?'-'+SESSION:'');if(!levels.has(id))levels.set(id,lvl);const dev=Object.assign(new EventTarget(),{id,name});dev.watchAdvertisements=async()=>{window.__watch=(window.__watch||0)+1;setTimeout(()=>dev.dispatchEvent(new Event('advertisementreceived')),300)};dev.gatt={connected:false,
-    connect:()=>new Promise((r,j)=>setTimeout(()=>{if(params.has('fail')&&/^SPD/.test(name))return j(Object.assign(new Error('GATT Server is disconnected.'),{name:'NetworkError'}));dev.gatt.connected=true;r(server)},500+Math.random()*700)),disconnect(){dev.gatt.connected=false}};
+    connect:()=>new Promise((r,j)=>setTimeout(()=>{if(params.has('fail')&&/^SPD/.test(name))return j(Object.assign(new Error('GATT Server is disconnected.'),{name:'NetworkError'}));dev.gatt.connected=true;r(server)},500+Math.random()*700)),disconnect(){dev.gatt.connected=false;dev._busy=false}};
     const val=v=>({getUint8:()=>v,buffer:new TextEncoder().encode(v).buffer,byteLength:String(v).length});
     const svc=u=>({uuid:u,getCharacteristic:async c=>{
       if(u===U.battery&&c===U.level&&(params.has('flakyall')||params.has('flaky')&&(dev._fl=(dev._fl||0)+1)<=2)){return {properties:{notify:false},readValue:async()=>{throw Object.assign(new Error('GATT operation failed for unknown reason.'),{name:'NotSupportedError'})}}}
+      if(u===U.battery&&c===U.level&&(params.has('slow')||params.has('stuck'))){return {properties:{notify:true},startNotifications:async()=>{throw Object.assign(new Error('GATT operation already in progress.'),{name:'NetworkError'})},addEventListener(){},
+        readValue:()=>{if(dev._busy)return Promise.reject(Object.assign(new Error('GATT operation already in progress.'),{name:'NetworkError'}));
+          const first=!dev._tried;dev._tried=true;const l=levels.get(id);
+          if(first&&params.has('stuck')){dev._busy=true;return new Promise(()=>{})}
+          dev._busy=true;return new Promise(r=>setTimeout(()=>{dev._busy=false;r({getUint8:()=>l})},first?10000:300))}}}
       if(u===U.battery&&c===U.level){let l=levels.get(id);if(l!=null){l=Math.max(0,l-Math.round(Math.random()*2));levels.set(id,l)}return {readValue:async()=>({getUint8:()=>l})}}
       if(u===U.dis){const t={[U.maker]:maker,[U.model]:model,[U.fw]:'2.1.'+i}[c];if(t)return {readValue:async()=>new DataView(new TextEncoder().encode(t).buffer)}}
       throw Object.assign(new Error('Not found'),{name:'NotFoundError'})}});
