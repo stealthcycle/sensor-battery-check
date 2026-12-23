@@ -216,6 +216,9 @@ button:focus-visible,input:focus-visible{outline:3px solid rgba(47,91,234,.45);o
 
 .toolbar{display:flex;flex-wrap:wrap;gap:.5rem;margin-bottom:.8rem}
 .toolbar[hidden]{display:none}
+.addopts{display:flex;flex-wrap:wrap;align-items:center;gap:.4rem .7rem;margin:-.2rem 0 .9rem}
+.addopts .pill{font-size:.85rem;padding:.45rem .8rem}
+.addopts .hint{color:var(--muted);font-size:.8rem;font-weight:500}
 .iconbtn.armed{width:auto;padding:0 .7rem;border-radius:999px;border-color:var(--low);color:var(--low);font-size:.75rem}
 .batt .check{flex:none}
 .batt .cell{min-width:3rem}
@@ -334,6 +337,7 @@ button:focus-visible,input:focus-visible{outline:3px solid rgba(47,91,234,.45);o
       <div class="mhead"><span>My Sensors</span><span class="modesw" role="group" aria-label="Sort sensors"><span class="ml">Sort</span><button type="button" data-sort="battery">Battery</button><button type="button" data-sort="name">Name</button><button type="button" data-sort="kind">Type</button></span></div>
 
       <div class="toolbar" id="toolbar"><button type="button" class="pill primary" id="btn-add"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg><span id="add-lbl">Add sensor</span></button><button type="button" class="pill" id="btn-check-all">Check all</button></div>
+      <div class="addopts" id="addopts"><button type="button" class="pill toggle" id="btn-all-devices" aria-pressed="false" title="Show every Bluetooth device nearby, not only known cycling sensors"><span class="box" aria-hidden="true"></span>Show all Bluetooth devices when adding</button><span class="hint">Turn on if a sensor doesn't appear in the list.</span></div>
       <div class="bikebar" id="bikebar" role="group" aria-label="Bikes"></div>
       <div class="warns" id="warns" role="status"></div>
 
@@ -347,7 +351,6 @@ button:focus-visible,input:focus-visible{outline:3px solid rgba(47,91,234,.45);o
       <div class="cards" id="cards"></div>
 
       <div class="actions">
-        <button type="button" class="pill toggle" id="btn-all-devices" aria-pressed="false" title="Show every Bluetooth device nearby, not only known cycling sensors"><span class="box" aria-hidden="true"></span>Show all Bluetooth devices</button>
         <span class="modesw" role="group" aria-label="Charge alert level"><span class="ml keep">Alert at</span><button type="button" data-low="10">10%</button><button type="button" data-low="20">20%</button><button type="button" data-low="30">30%</button></span>
         <span class="spacer"></span>
         <button type="button" class="pill" id="btn-copy">Copy report</button>
@@ -419,7 +422,7 @@ button:focus-visible,input:focus-visible{outline:3px solid rgba(47,91,234,.45);o
   <div class="toast" id="toast" role="status"></div>
 
   <footer class="site-foot">
-    <p>&copy; <span id="foot-year">2026</span> stealthcycle &middot; Sensor Battery Check &middot; version <span id="app-ver"></span></p>
+    <p>&copy; <span id="foot-year">2026</span> stealthcycle &middot; Sensor Battery Check &middot; v<span id="app-ver"></span></p>
     <p>Uses the standard Bluetooth Battery Service through Web Bluetooth.</p>
     <p>Battery percentages come from each sensor and some report in steps (for example 20% at a time).</p>
     <p><a href="https://github.com/stealthcycle/sensor-battery-check/issues" target="_blank" rel="noopener">Report a problem or suggest a sensor</a></p>
@@ -467,7 +470,8 @@ const KINDS={
   other:{label:'Other sensor',color:'#5D6783',icon:'<path d="M7 7l10 10-5 5V2l5 5L7 17"/>'}
 };
 const KIND_ORDER=['hr','speed','power','radar','shifting','trainer','other'];
-const APP_VERSION='2026-12-23l';
+// Bump with every change that reaches the site: 1.0, 1.1, 1.2 ... (and the cache name in sw.js).
+const APP_VERSION='1.0';
 let LOW=20;const MID=50,HIST_MAX=200,STALE_DAYS=30,OLD_DAYS=7,CONNECT_S=20;
 try{const l=+localStorage.getItem('sbc-low');if([10,20,30].includes(l))LOW=l}catch(e){}
 const isOld=s=>s.checkedAt&&Date.now()-s.checkedAt>OLD_DAYS*86400000;
@@ -692,7 +696,7 @@ function check(rec,device,how){
 }
 async function runCheck(rec,device,how){
   busy.set(rec.id,rec.pending?(/Second read/.test(how||'')?'Second read to make sure it answers every time (up to a minute)…':'Testing it before saving…'):'Connecting… (up to 20 seconds)');errs.delete(rec.id);render();
-  diag=[];t0.v=Date.now();note(`Check "${rec.name}" (${rec.btName||'no Bluetooth name'}), app ${APP_VERSION}, ${navigator.userAgent.match(/(Chrome|Edg|Bluefy)\/[\d.]+/)?.[0]||'browser'}`);
+  diag=[];t0.v=Date.now();note(`Check "${rec.name}" (${rec.btName||'no Bluetooth name'}), app v${APP_VERSION}, ${navigator.userAgent.match(/(Chrome|Edg|Bluefy)\/[\d.]+/)?.[0]||'browser'}`);
   note(how||'Using the remembered device'+(rec.freshPick?' (flagged to use the list)':''));
   let result='fail';
   try{
@@ -1010,6 +1014,8 @@ function render(){
   $('btn-check-all').textContent=bikeFilter==='all'?'Check all':`Check ${scopeName.length>18?'this bike':scopeName}`;
   $('add-lbl').textContent=bikes.some(b=>b.id===bikeFilter)?`Add sensor to ${scopeName.length>18?'this bike':scopeName}`:'Add sensor';
   $('toolbar').hidden=!sensors.length;
+  // Keep the "show all devices" switch next to whichever Add sensor button is on screen.
+  const ao=$('addopts');if(ao.parentNode!==$('toolbar').parentNode){ao.style.cssText='';$('toolbar').after(ao)}
 
   // KPIs
   const read=scope.filter(s=>s.battery!=null);
@@ -1035,6 +1041,7 @@ function render(){
     cards.innerHTML=`<div class="empty"><div class="ico" style="--kc:#2F5BEA;width:3.4rem;height:3.4rem" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">${KINDS.other.icon}</svg></div>
       <h2>No sensors yet</h2><p>Wake a sensor up (wear the strap, spin the wheel, switch the radar on), make sure your bike computer isn't connected to it, then tap Add sensor.</p>
       <div class="cardacts" style="justify-content:center"><button type="button" class="pill primary" data-act="add">Add sensor</button>${DEMO?'':'<a class="pill" href="?demo">Try the demo</a>'}</div></div>`;
+    const ao=$('addopts');ao.style.justifyContent='center';ao.style.margin='1rem 0 0';cards.querySelector('.empty').appendChild(ao);
   }else{
     sensorCard.editShown=false;
     cards.innerHTML=groups().map(g=>groupHead(g)+(g.items.length?g.items.map(sensorCard).join('')
