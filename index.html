@@ -467,7 +467,7 @@ const KINDS={
   other:{label:'Other sensor',color:'#5D6783',icon:'<path d="M7 7l10 10-5 5V2l5 5L7 17"/>'}
 };
 const KIND_ORDER=['hr','speed','power','radar','shifting','trainer','other'];
-const APP_VERSION='2026-12-23f';
+const APP_VERSION='2026-12-23g';
 let LOW=20;const MID=50,HIST_MAX=200,STALE_DAYS=30,OLD_DAYS=7,CONNECT_S=20;
 try{const l=+localStorage.getItem('sbc-low');if([10,20,30].includes(l))LOW=l}catch(e){}
 const isOld=s=>s.checkedAt&&Date.now()-s.checkedAt>OLD_DAYS*86400000;
@@ -703,7 +703,7 @@ async function readDevice(device,onWait){
 // Only one check talks to Bluetooth at a time. Two checks on the same sensor (for example the
 // read after Add sensor and a tap on Check, or a removed and re-added card) fight over one link
 // and both fail with "GATT operation already in progress".
-const running=new Map(),okLogs=new Map();let queue=Promise.resolve();
+let notAdded=null;const running=new Map(),okLogs=new Map();let queue=Promise.resolve();
 function check(rec,device,how){
   const key=rec;
   if(running.has(key))return running.get(key);
@@ -761,7 +761,7 @@ function pickOptions(){return showAll?{acceptAllDevices:true,optionalServices:OP
 
 async function addSensor(){
   const p=bleProblem();if(p&&p[0]==='danger'){toast('Bluetooth isn\'t available in this browser');render();return}
-  let device;
+  notAdded=null;let device;
   try{device=await BT.requestDevice(pickOptions())}
   catch(e){if(e&&e.name==='NotFoundError'&&!/adapter/i.test(e.message||''))return; toast(errMsg(e));return}
   devs.set(device.id,device);
@@ -773,8 +773,30 @@ async function addSensor(){
     sensors.push(rec);await saveSensor(rec);
   }
   view='sensors';
-  await check(rec,device,'Picked from the Bluetooth list (Add sensor)');
+  let res=await check(rec,device,'Picked from the Bluetooth list (Add sensor)');
+  let once=false;
+  // A sensor that answers once and then stops would fail before a ride, so new sensors are
+  // read a second time on a fresh connection before they're kept.
+  if(isNew&&res==='ok'){
+    busy.set(rec.id,'Reading it once more to make sure it answers every time…');render();
+    await sleep(1500);
+    res=await check(rec,device,'Second read on a fresh connection (Add sensor)');
+    if(res!=='ok')once=true;
+    else{const mine=readings.filter(x=>x.sensorId===rec.id).sort((x,y)=>x.at-y.at);
+      if(mine.length>1){await DB.del('readings',mine[0].n);readings.splice(readings.indexOf(mine[0]),1);render()}}
+  }
   if(!isNew)return toast(`"${rec.name}" is already saved, so its card was updated`);
+  // All or nothing: a new sensor is only kept if it gave its battery level.
+  const twinFirst=rec.btName&&sensors.find(o=>o!==rec&&o.btName===rec.btName);
+  if(res!=='ok'&&!twinFirst){
+    const er=errs.get(rec.id);
+    sensors=sensors.filter(s=>s!==rec);devs.delete(rec.id);errs.delete(rec.id);busy.delete(rec.id);okLogs.delete(rec.id);
+    await DB.del('sensors',rec.id);
+    for(const r of readings.filter(x=>x.sensorId===rec.id))await DB.del('readings',r.n);
+    readings=readings.filter(x=>x.sensorId!==rec.id);
+    notAdded={name:rec.name,why:once?'it answered once but not on a second try, so it can\'t be checked reliably. Some sensors only share their battery level reliably with their own app.':res==='nobatt'?(er&&/doesn't offer/.test(er.msg)?'it doesn\'t share a battery level over Bluetooth.':'it connected but wouldn\'t hand over its battery level. Some sensors only share it with their own app.'):'it didn\'t connect. Wake it up, turn off your bike computer, and try again.',log:er&&er.log};
+    render();return;
+  }
   // Chrome may give a sensor you already saved a new id. If its Bluetooth name matches a
   // saved sensor, update that card instead of keeping a second copy.
   const twin=rec.btName&&sensors.find(o=>o!==rec&&o.btName===rec.btName);
@@ -981,6 +1003,7 @@ function render(){
   else if(dbKind==='memory')w.push(['warn','This browser won\'t let the page use its database (private browsing?), so sensors are only kept until you close the tab.']);
   for(const s of sensors)if(s.battery!=null&&s.battery<=LOW&&inFilter(s)){const bn=bikeNames(s);w.push(['danger',`${esc(s.name)}${bn.length?' ('+esc(bn.join(', '))+')':''} was at ${s.battery}% ${esc(ago(s.checkedAt))}. Charge it or change its battery before your next ride.`])}
   const rb=runBanner();if(rb)w.unshift(rb);
+  if(notAdded)w.unshift(['warn',`<b>${esc(notAdded.name)} wasn't added:</b> ${esc(notAdded.why)}${notAdded.log?`<details class="diag"><summary>Details</summary><pre>${esc(notAdded.log.join('\n'))}</pre></details>`:''} <button type="button" class="link" data-dismiss="notadded">Dismiss</button>`]);
   if(!MOCK&&BT&&!canRemember()&&sensors.length&&!tipHidden)w.push(['info',`<b>Why Check asks you to pick a sensor:</b> Chrome forgets Bluetooth sensors every time this page reloads, so the first Check of each visit opens the list (only that sensor shows when the app knows its name). After that, Check and Check all connect directly until you close the page. <b>To make Chrome remember your sensors:</b> type <code>chrome://flags</code> in the address bar, turn on <b>Experimental Web Platform features</b> and <b>Use the new permissions backend for Web Bluetooth</b>, relaunch Chrome, then check each sensor once more. These are Chrome's own test settings. <button type="button" class="link" data-dismiss="tip">Got it</button>`]);
   const stale=sensors.filter(s=>inFilter(s)&&isOld(s));
   if(stale.length)w.push(['warn',`Old readings (over ${OLD_DAYS} days): ${stale.map(s=>`${esc(s.name)} (${esc(ago(s.checkedAt))})`).join(', ')}. Batteries may have dropped since, so check before your next ride.`]);
@@ -1070,6 +1093,7 @@ $('warns').addEventListener('click',e=>{
   const pk=e.target.closest('[data-pick]');if(pk){const r=sensors.find(s=>s.id===pk.dataset.pick);if(r)checkSaved(r);return}
   const d=e.target.closest('[data-dismiss]');
   if(d&&d.dataset.dismiss==='tip'){tipHidden=true;try{localStorage.setItem('sbc-tip','1')}catch(x){}render();return}
+  if(d&&d.dataset.dismiss==='notadded'){notAdded=null;render();return}
   if(d){lastRun=null;render()}
 });
 $('btn-check-all').addEventListener('click',()=>checkAll());
