@@ -467,7 +467,7 @@ const KINDS={
   other:{label:'Other sensor',color:'#5D6783',icon:'<path d="M7 7l10 10-5 5V2l5 5L7 17"/>'}
 };
 const KIND_ORDER=['hr','speed','power','radar','shifting','trainer','other'];
-const APP_VERSION='2026-12-23k';
+const APP_VERSION='2026-12-23l';
 let LOW=20;const MID=50,HIST_MAX=200,STALE_DAYS=30,OLD_DAYS=7,CONNECT_S=20;
 try{const l=+localStorage.getItem('sbc-low');if([10,20,30].includes(l))LOW=l}catch(e){}
 const isOld=s=>s.checkedAt&&Date.now()-s.checkedAt>OLD_DAYS*86400000;
@@ -490,7 +490,7 @@ function detectKind(name,svcs){
 const params=new URLSearchParams(location.search);
 const DEMO=params.has('demo'),MOCK=DEMO||params.has('mock');
 let sensors=[],readings=[],bikes=[],bikeFilter='all',addingBike=false,editingBike=null,removingBike=null,view='sensors',sortBy='battery',showAll=false,histFilter='all';
-const SETTLE_MS=MOCK?300:3000;
+const SETTLE_MS=MOCK?300:2000,READ_MS=MOCK?2500:4000,TRIES=6;
 let editing=null,draft=null,removing=null,removeTimer=null;
 const busy=new Map(),errs=new Map(),devs=new Map();
 let BT=MOCK?mockBluetooth():navigator.bluetooth;
@@ -615,70 +615,42 @@ const UNAME={[U.battery]:'battery',[U.dis]:'device info',[U.hr]:'heart rate',[U.
 // connecting, or drop the link while they stream to a bike computer, so between tries we wait,
 // reconnect if needed, and fall back to a battery notification when the sensor offers one.
 async function readBattery(device,server){
-  let err=null,missing=false,canNotify=false;
-  for(let i=0;i<3;i++){
+  // A sensor either answers within a fraction of a second or its connection has gone quiet
+  // (seen with Magene radars: every request on that link times out, while the next connection
+  // answers in 0.2 s). So give up on a silent link quickly and reconnect, several times.
+  let err=null,missing=false,canNotify=false,said=false;
+  const reset=async()=>{note('No answer, reconnecting');try{device.gatt.disconnect()}catch(x){}await sleep(1500);
+    try{server=await withTimeout(device.gatt.connect(),15000);note('Reconnected');await sleep(SETTLE_MS)}catch(x){note('Reconnect failed: '+eStr(x))}};
+  for(let i=0;i<TRIES;i++){
     note(`Battery try ${i+1}`+(device.gatt.connected?'':' (link dropped, reconnecting)'));
     try{
-      if(!device.gatt.connected)server=await withTimeout(device.gatt.connect(),10000);
-      const bs=await server.getPrimaryService(U.battery);
-      const ch=await bs.getCharacteristic(U.level);
-      if(i===0&&ch.properties)note('Battery level supports: '+(['read','notify','indicate'].filter(k=>ch.properties[k]).join(', ')||'nothing listed'));
+      if(!device.gatt.connected){server=await withTimeout(device.gatt.connect(),15000);await sleep(SETTLE_MS)}
+      const bs=await withTimeout(server.getPrimaryService(U.battery),READ_MS);
+      const ch=await withTimeout(bs.getCharacteristic(U.level),READ_MS);
+      if(!said&&ch.properties){said=true;note('Battery level supports: '+(['read','notify','indicate'].filter(k=>ch.properties[k]).join(', ')||'nothing listed'))}
       canNotify=!!(ch.properties&&ch.properties.notify);
-      // Second try, for sensors that never answer a plain read: subscribe to battery updates first
-      // (this is how most bike computers and phone apps get the level), then read while subscribed.
-      if(i===1&&canNotify){
-        try{
-          note('Subscribing to battery updates');
-          let got=null;const onVal=ev=>{got=ev.target.value.getUint8(0)};
-          ch.addEventListener('characteristicvaluechanged',onVal);
-          await withTimeout(ch.startNotifications(),15000);note('Subscribed');
-          for(let k=0;k<20&&got==null;k++)await sleep(200);
-          if(got==null){note('No update yet, reading while subscribed');
-            const v=await Promise.race([withTimeout(ch.readValue(),15000).then(d=>d.getUint8(0)),
-              new Promise(r=>{const t=setInterval(()=>{if(got!=null){clearInterval(t);r(got)}},200)})]);
-            got=got!=null?got:v}
-          ch.removeEventListener('characteristicvaluechanged',onVal);
-          note(`Got ${got}`);try{await withTimeout(ch.stopNotifications(),3000)}catch(x){}
-          if(got<=100)return {level:got,server};
-          err=new Error(`the sensor sent ${got}, which isn't a percentage`);
-        }catch(e){
-          err=e;note('Subscribe/read failed: '+eStr(e));
-          note('Resetting the connection');try{device.gatt.disconnect()}catch(x){}await sleep(1200);
-          try{server=await withTimeout(device.gatt.connect(),15000);note('Reconnected');await sleep(SETTLE_MS)}catch(x){note('Reconnect failed: '+eStr(x))}
-        }
-        continue;
-      }
-      try{
-        // Some sensors (e.g. Magene radars) take well over 6 s to answer the first read.
-        const n=(await withTimeout(ch.readValue(),[15000,15000,20000][i])).getUint8(0);
-        note(`Read ${n}`);
-        if(n<=100)return {level:n,server};
-        err=new Error(`the sensor sent ${n}, which isn't a percentage`);
-      }catch(e){
-        err=e;note('Read failed: '+eStr(e));
-        // A read that timed out is still pending inside the browser, and every later request on
-        // this link fails with "GATT operation already in progress". Drop the link and start fresh.
-        if(e&&(e.name==='TimeoutError'||/in progress/i.test(e.message||''))){
-          if(i<2){note('Resetting the connection');try{device.gatt.disconnect()}catch(x){}await sleep(1200);
-            try{server=await withTimeout(device.gatt.connect(),15000);note('Reconnected');await sleep(SETTLE_MS)}catch(x){note('Reconnect failed: '+eStr(x))}}
-          continue;
-        }
-        if(ch.properties&&ch.properties.notify){
-          note('Waiting for a battery notification');
-          const n=await new Promise((res,rej)=>{
-            const t=setTimeout(()=>rej(Object.assign(new Error('no battery update arrived'),{name:'TimeoutError'})),5000);
-            ch.addEventListener('characteristicvaluechanged',ev=>{clearTimeout(t);res(ev.target.value.getUint8(0))},{once:true});
-            ch.startNotifications().catch(x=>{clearTimeout(t);rej(x)});
-          });
-          if(n<=100)return {level:n,server};
-        }
-      }
+      let n;
+      if(i===3&&canNotify){
+        // One try by subscribing to battery updates, in case a plain read is what it ignores.
+        note('Subscribing to battery updates');
+        let got=null;const onVal=ev=>{got=ev.target.value.getUint8(0)};
+        ch.addEventListener('characteristicvaluechanged',onVal);
+        try{await withTimeout(ch.startNotifications(),READ_MS);
+          for(let k=0;k<10&&got==null;k++)await sleep(200);
+          n=got!=null?got:(await withTimeout(ch.readValue(),READ_MS)).getUint8(0);
+        }finally{ch.removeEventListener('characteristicvaluechanged',onVal);try{ch.stopNotifications()}catch(x){}}
+      }else n=(await withTimeout(ch.readValue(),READ_MS)).getUint8(0);
+      note(`Read ${n}`);
+      if(n<=100)return {level:n,server};
+      err=new Error(`the sensor sent ${n}, which isn't a percentage`);
     }catch(e){
       err=e;note('Failed: '+eStr(e));
-      // No battery service at all: retrying won't help.
       if(e&&e.name==='NotFoundError'&&device.gatt.connected){missing=true;break}
+      if(i<TRIES-1){
+        if(e&&(e.name==='TimeoutError'||/in progress|disconnected/i.test(e.message||'')))await reset();
+        else await sleep(700);
+      }
     }
-    if(i<2)await sleep(700*(i+1));
   }
   return {level:null,err,missing,server};
 }
@@ -691,17 +663,18 @@ async function readDevice(device,onWait){
     await sleep(SETTLE_MS);note('Waited '+SETTLE_MS/1000+' s for the connection to settle');
     let svcs=[];
     try{svcs=(await server.getPrimaryServices()).map(s=>s.uuid.toLowerCase());note('Services: '+(svcs.map(u=>UNAME[u]||u.slice(0,8)).join(', ')||'none allowed'))}catch(e){note('Listing services failed: '+eStr(e))}
-    // Device info first: it tells us whether the link answers at all before the battery read.
+    const br=await readBattery(device,server);server=br.server;
+    const level=br.level;
+    // Device info only once the link has answered, with short waits.
     const info={};
-    try{
+    if(level!=null)try{
       const ds=await server.getPrimaryService(U.dis),dec=new TextDecoder();
       for(const [k,u] of [['maker',U.maker],['model',U.model],['firmware',U.fw]]){
-        try{const c=await ds.getCharacteristic(u);const t=dec.decode(await withTimeout(c.readValue(),4000)).replace(/\0+$/,'').trim();if(t)info[k]=t.slice(0,40)}catch(e){note(`Device info (${k}) read failed: `+eStr(e))}
+        try{const c=await ds.getCharacteristic(u);const t=dec.decode(await withTimeout(c.readValue(),READ_MS)).replace(/\0+$/,'').trim();if(t)info[k]=t.slice(0,40)}catch(e){note(`Device info (${k}) read failed: `+eStr(e))}
       }
       note('Device info: '+(Object.values(info).join(' · ')||'nothing'));
     }catch(e){note('No device info: '+eStr(e))}
-    const br=await readBattery(device,server);server=br.server;
-    const level=br.level;
+
     return {svcs,level,info,berr:br.err,missing:br.missing};
   }finally{try{device.gatt.disconnect()}catch(e){}}
 }
@@ -751,7 +724,7 @@ async function runCheck(rec,device,how){
     else{
       const why=berr?` (${berr.name&&berr.name!=='Error'?berr.name+': ':''}${berr.message||'no details'})`:'';
       errs.set(rec.id,{msg:missing?'Connected, but this sensor doesn\'t offer the standard battery level.'
-        :`Connected, but the battery reading failed 3 times${why}. If a bike computer or app is connected to this sensor, turn it off and try again.`,at:Date.now(),log:diag.slice()});
+        :`Connected, but the battery reading failed ${TRIES} times${why}. If a bike computer or app is connected to this sensor, turn it off and try again.`,at:Date.now(),log:diag.slice()});
       result='nobatt';toast(`"${rec.name}" connected but didn't send its battery level`)}
     if(!sensors.includes(rec)){note('Card was removed during the check, nothing saved');return 'fail'}
     await saveSensor(rec);
