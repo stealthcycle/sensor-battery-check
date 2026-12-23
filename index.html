@@ -422,7 +422,7 @@ button:focus-visible,input:focus-visible{outline:3px solid rgba(47,91,234,.45);o
   <div class="toast" id="toast" role="status"></div>
 
   <footer class="site-foot">
-    <p>&copy; <span id="foot-year">2026</span> stealthcycle &middot; Sensor Battery Check &middot; version <span id="app-ver"></span></p>
+    <p>&copy; <span id="foot-year">2026</span> stealthcycle &middot; Sensor Battery Check &middot; v<span id="app-ver"></span></p>
     <p>Uses the standard Bluetooth Battery Service through Web Bluetooth.</p>
     <p>Battery percentages come from each sensor and some report in steps (for example 20% at a time).</p>
     <p><a href="https://github.com/stealthcycle/sensor-battery-check/issues" target="_blank" rel="noopener">Report a problem or suggest a sensor</a></p>
@@ -470,7 +470,8 @@ const KINDS={
   other:{label:'Other sensor',color:'#5D6783',icon:'<path d="M7 7l10 10-5 5V2l5 5L7 17"/>'}
 };
 const KIND_ORDER=['hr','speed','power','radar','shifting','trainer','other'];
-const APP_VERSION='2026-12-23m';
+// Bump with every change that reaches the site: 1.0, 1.1, 1.2 ... (and the cache name in sw.js).
+const APP_VERSION='1.0';
 let LOW=20;const MID=50,HIST_MAX=200,STALE_DAYS=30,OLD_DAYS=7,CONNECT_S=20;
 try{const l=+localStorage.getItem('sbc-low');if([10,20,30].includes(l))LOW=l}catch(e){}
 const isOld=s=>s.checkedAt&&Date.now()-s.checkedAt>OLD_DAYS*86400000;
@@ -695,7 +696,7 @@ function check(rec,device,how){
 }
 async function runCheck(rec,device,how){
   busy.set(rec.id,rec.pending?(/Second read/.test(how||'')?'Second read to make sure it answers every time (up to a minute)…':'Testing it before saving…'):'Connecting… (up to 20 seconds)');errs.delete(rec.id);render();
-  diag=[];t0.v=Date.now();note(`Check "${rec.name}" (${rec.btName||'no Bluetooth name'}), app ${APP_VERSION}, ${navigator.userAgent.match(/(Chrome|Edg|Bluefy)\/[\d.]+/)?.[0]||'browser'}`);
+  diag=[];t0.v=Date.now();note(`Check "${rec.name}" (${rec.btName||'no Bluetooth name'}), app v${APP_VERSION}, ${navigator.userAgent.match(/(Chrome|Edg|Bluefy)\/[\d.]+/)?.[0]||'browser'}`);
   note(how||'Using the remembered device'+(rec.freshPick?' (flagged to use the list)':''));
   let result='fail';
   try{
