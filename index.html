@@ -467,7 +467,7 @@ const KINDS={
   other:{label:'Other sensor',color:'#5D6783',icon:'<path d="M7 7l10 10-5 5V2l5 5L7 17"/>'}
 };
 const KIND_ORDER=['hr','speed','power','radar','shifting','trainer','other'];
-const APP_VERSION='2026-12-23d';
+const APP_VERSION='2026-12-23e';
 let LOW=20;const MID=50,HIST_MAX=200,STALE_DAYS=30,OLD_DAYS=7,CONNECT_S=20;
 try{const l=+localStorage.getItem('sbc-low');if([10,20,30].includes(l))LOW=l}catch(e){}
 const isOld=s=>s.checkedAt&&Date.now()-s.checkedAt>OLD_DAYS*86400000;
@@ -675,7 +675,18 @@ async function readDevice(device,onWait){
   }finally{try{device.gatt.disconnect()}catch(e){}}
 }
 
-async function check(rec,device,how){
+// Only one check talks to Bluetooth at a time. Two checks on the same sensor (for example the
+// read after Add sensor and a tap on Check, or a removed and re-added card) fight over one link
+// and both fail with "GATT operation already in progress".
+const running=new Map();let queue=Promise.resolve();
+function check(rec,device,how){
+  const key=rec;
+  if(running.has(key))return running.get(key);
+  if(running.size){busy.set(rec.id,'Waiting for the other check to finish…');render()}
+  const p=queue.then(()=>runCheck(rec,device,how)).finally(()=>running.delete(key));
+  queue=p.catch(()=>{});running.set(key,p);return p;
+}
+async function runCheck(rec,device,how){
   busy.set(rec.id,'Connecting… (up to 20 seconds)');errs.delete(rec.id);render();
   diag=[];t0.v=Date.now();note(`Check "${rec.name}" (${rec.btName||'no Bluetooth name'}), app ${APP_VERSION}, ${navigator.userAgent.match(/(Chrome|Edg|Bluefy)\/[\d.]+/)?.[0]||'browser'}`);
   note(how||'Using the remembered device'+(rec.freshPick?' (flagged to use the list)':''));
@@ -697,7 +708,7 @@ async function check(rec,device,how){
     if(!rec.kindSet)rec.kind=detectKind(rec.btName,svcs);
     Object.assign(rec,info);
     rec.seenAt=Date.now();
-    if(level!=null){rec.battery=level;rec.checkedAt=rec.seenAt;await addReading(rec,level);result='ok'}
+    if(level!=null&&sensors.includes(rec)){rec.battery=level;rec.checkedAt=rec.seenAt;await addReading(rec,level);result='ok'}
     else if(berr&&berr.name==='TimeoutError'&&!missing){
       // Seen with Magene radars on Android: the first read after picking the sensor from the
       // Bluetooth list works, but later reads on the same remembered device never get an answer.
@@ -710,6 +721,7 @@ async function check(rec,device,how){
       errs.set(rec.id,{msg:missing?'Connected, but this sensor doesn\'t offer the standard battery level.'
         :`Connected, but the battery reading failed 3 times${why}. If a bike computer or app is connected to this sensor, turn it off and try again.`,at:Date.now(),log:diag.slice()});
       result='nobatt';toast(`"${rec.name}" connected but didn't send its battery level`)}
+    if(!sensors.includes(rec)){note('Card was removed during the check, nothing saved');return 'fail'}
     await saveSensor(rec);
     if(level!=null)toast(`${rec.name}: ${level}%`);
   }catch(e){
@@ -1067,7 +1079,7 @@ $('cards').addEventListener('click',async e=>{
   else if(act==='remove'){
     if(removing!==rec.id){removing=rec.id;clearTimeout(removeTimer);removeTimer=setTimeout(()=>{removing=null;render()},4000);render();return}
     removing=null;clearTimeout(removeTimer);
-    sensors=sensors.filter(s=>s!==rec);devs.delete(rec.id);errs.delete(rec.id);
+    sensors=sensors.filter(s=>s!==rec);devs.delete(rec.id);errs.delete(rec.id);busy.delete(rec.id);
     await DB.del('sensors',rec.id);
     for(const r of readings.filter(x=>x.sensorId===rec.id))await DB.del('readings',r.n);
     readings=readings.filter(x=>x.sensorId!==rec.id);
