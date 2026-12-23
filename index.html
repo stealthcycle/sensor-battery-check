@@ -467,7 +467,7 @@ const KINDS={
   other:{label:'Other sensor',color:'#5D6783',icon:'<path d="M7 7l10 10-5 5V2l5 5L7 17"/>'}
 };
 const KIND_ORDER=['hr','speed','power','radar','shifting','trainer','other'];
-const APP_VERSION='2026-12-23e';
+const APP_VERSION='2026-12-23f';
 let LOW=20;const MID=50,HIST_MAX=200,STALE_DAYS=30,OLD_DAYS=7,CONNECT_S=20;
 try{const l=+localStorage.getItem('sbc-low');if([10,20,30].includes(l))LOW=l}catch(e){}
 const isOld=s=>s.checkedAt&&Date.now()-s.checkedAt>OLD_DAYS*86400000;
@@ -614,7 +614,7 @@ const UNAME={[U.battery]:'battery',[U.dis]:'device info',[U.hr]:'heart rate',[U.
 // connecting, or drop the link while they stream to a bike computer, so between tries we wait,
 // reconnect if needed, and fall back to a battery notification when the sensor offers one.
 async function readBattery(device,server){
-  let err=null,missing=false;
+  let err=null,missing=false,canNotify=false;
   for(let i=0;i<3;i++){
     note(`Battery try ${i+1}`+(device.gatt.connected?'':' (link dropped, reconnecting)'));
     try{
@@ -622,6 +622,31 @@ async function readBattery(device,server){
       const bs=await server.getPrimaryService(U.battery);
       const ch=await bs.getCharacteristic(U.level);
       if(i===0&&ch.properties)note('Battery level supports: '+(['read','notify','indicate'].filter(k=>ch.properties[k]).join(', ')||'nothing listed'));
+      canNotify=!!(ch.properties&&ch.properties.notify);
+      // Second try, for sensors that never answer a plain read: subscribe to battery updates first
+      // (this is how most bike computers and phone apps get the level), then read while subscribed.
+      if(i===1&&canNotify){
+        try{
+          note('Subscribing to battery updates');
+          let got=null;const onVal=ev=>{got=ev.target.value.getUint8(0)};
+          ch.addEventListener('characteristicvaluechanged',onVal);
+          await withTimeout(ch.startNotifications(),15000);note('Subscribed');
+          for(let k=0;k<20&&got==null;k++)await sleep(200);
+          if(got==null){note('No update yet, reading while subscribed');
+            const v=await Promise.race([withTimeout(ch.readValue(),15000).then(d=>d.getUint8(0)),
+              new Promise(r=>{const t=setInterval(()=>{if(got!=null){clearInterval(t);r(got)}},200)})]);
+            got=got!=null?got:v}
+          ch.removeEventListener('characteristicvaluechanged',onVal);
+          note(`Got ${got}`);try{await withTimeout(ch.stopNotifications(),3000)}catch(x){}
+          if(got<=100)return {level:got,server};
+          err=new Error(`the sensor sent ${got}, which isn't a percentage`);
+        }catch(e){
+          err=e;note('Subscribe/read failed: '+eStr(e));
+          note('Resetting the connection');try{device.gatt.disconnect()}catch(x){}await sleep(1200);
+          try{server=await withTimeout(device.gatt.connect(),15000);note('Reconnected')}catch(x){note('Reconnect failed: '+eStr(x))}
+        }
+        continue;
+      }
       try{
         // Some sensors (e.g. Magene radars) take well over 6 s to answer the first read.
         const n=(await withTimeout(ch.readValue(),[15000,15000,20000][i])).getUint8(0);
@@ -678,7 +703,7 @@ async function readDevice(device,onWait){
 // Only one check talks to Bluetooth at a time. Two checks on the same sensor (for example the
 // read after Add sensor and a tap on Check, or a removed and re-added card) fight over one link
 // and both fail with "GATT operation already in progress".
-const running=new Map();let queue=Promise.resolve();
+const running=new Map(),okLogs=new Map();let queue=Promise.resolve();
 function check(rec,device,how){
   const key=rec;
   if(running.has(key))return running.get(key);
@@ -708,13 +733,14 @@ async function runCheck(rec,device,how){
     if(!rec.kindSet)rec.kind=detectKind(rec.btName,svcs);
     Object.assign(rec,info);
     rec.seenAt=Date.now();
+    if(level!=null)okLogs.set(rec.id,diag.slice());
     if(level!=null&&sensors.includes(rec)){rec.battery=level;rec.checkedAt=rec.seenAt;await addReading(rec,level);result='ok'}
     else if(berr&&berr.name==='TimeoutError'&&!missing){
       // Seen with Magene radars on Android: the first read after picking the sensor from the
       // Bluetooth list works, but later reads on the same remembered device never get an answer.
       // From now on, Check picks this sensor from the list first.
       rec.freshPick=true;
-      errs.set(rec.id,{msg:'Connected, but the sensor never answered the battery request. Some sensors (Magene radars, for example) only answer right after you pick them from the Bluetooth list, so Check will open the list for this one from now on.',at:Date.now(),pick:true,log:diag.slice()});
+      errs.set(rec.id,{msg:'Connected, but the sensor never answered the battery request. Picking it from the Bluetooth list sometimes helps, so Check will open the list for this one from now on. If a phone app or bike computer is connected to it, close it and try again.',at:Date.now(),pick:true,log:diag.slice()});
       result='nobatt';toast(`"${rec.name}" didn't answer. Pick it from the Bluetooth list.`)}
     else{
       const why=berr?` (${berr.name&&berr.name!=='Error'?berr.name+': ':''}${berr.message||'no details'})`:'';
@@ -913,7 +939,7 @@ function sensorCard(rec){
       <button type="button" class="pill primary check" data-act="check" ${b?'disabled':''}>${b?'Checking…':'Check'}</button></div>
     ${b?`<div class="status"><span class="spin" aria-hidden="true"></span>${esc(b)}</div>`:err?`<div class="status err">${esc(err.msg)} <span class="when">(${esc(ago(err.at))})</span>${err.pick?` <button type="button" class="link" data-act="pick">Find it in the Bluetooth list</button>`:''}${err.pickAll?` <button type="button" class="link" data-act="pickall">Show every nearby device</button>`:''}${err.log?`<details class="diag"><summary>Details</summary><pre>${esc(err.log.join('\n'))}</pre><button type="button" class="link" data-act="copylog">Copy details</button></details>`:''}</div>`:''}
     ${!b&&isOld(rec)?`<div class="status old">This reading is ${esc(ago(rec.checkedAt).replace(/ ago$/,''))} old. Check it before you ride.</div>`:''}
-    <div class="meta">${rec.checkedAt?`Checked <b>${esc(ago(rec.checkedAt))}</b>`:'Never read'}${tr?` · ${esc(tr)}`:''} · <span class="reconn">${rec.freshPick?'opens the Bluetooth list (this sensor needs it)':devs.has(rec.id)?'✓ reconnects directly':canRemember()?'opens the Bluetooth list':'pick it once per visit'}</span>${rec.kind==='power'?'<br>Dual-sided meter? Usually shows the main side only.':''}${meta?`<span class="detail"><br>${meta}</span>`:''}</div>
+    <div class="meta">${rec.checkedAt?`Checked <b>${esc(ago(rec.checkedAt))}</b>`:'Never read'}${tr?` · ${esc(tr)}`:''} · <span class="reconn">${rec.freshPick?'opens the Bluetooth list (this sensor needs it)':devs.has(rec.id)?'✓ reconnects directly':canRemember()?'opens the Bluetooth list':'pick it once per visit'}</span>${rec.kind==='power'?'<br>Dual-sided meter? Usually shows the main side only.':''}${meta?`<span class="detail"><br>${meta}</span>`:''}${!err&&!b&&okLogs.has(rec.id)?`<details class="diag"><summary>Details of the last check</summary><pre>${esc(okLogs.get(rec.id).join('\n'))}</pre><button type="button" class="link" data-act="copylog">Copy details</button></details>`:''}</div>
   </div>`;
 }
 
@@ -1072,7 +1098,7 @@ $('cards').addEventListener('click',async e=>{
   if(act==='check')checkSaved(rec);
   else if(act==='pick')pickSaved(rec);
   else if(act==='pickall')pickSaved(rec,true);
-  else if(act==='copylog'){const er=errs.get(rec.id);try{await navigator.clipboard.writeText((er.log||[]).join('\n'));toast('Details copied')}catch(x){toast('Copy not allowed here')}}
+  else if(act==='copylog'){const er=errs.get(rec.id);try{await navigator.clipboard.writeText(((er&&er.log)||okLogs.get(rec.id)||[]).join('\n'));toast('Details copied')}catch(x){toast('Copy not allowed here')}}
   else if(act==='rename'){editing=rec.id;draft={name:rec.name,kind:rec.kind,bikeIds:bikeIdsOf(rec)};render.focused=false;removing=null;render()}
   else if(act==='cancel'){editing=null;draft=null;render()}
   else if(act==='save')saveEdit(rec);
@@ -1192,10 +1218,13 @@ function mockBluetooth(){
     ['ASSIOMA34567R',[U.power,U.csc,U.battery,U.dis],91,'Favero','Assioma DUO'],['KICKR CORE 5D1F',[U.ftms,U.power,U.dis],null,'Wahoo','KICKR CORE']];
   const levels=new Map();let next=0;
   const make=([name,svcs,lvl,maker,model],i)=>{const id='demo-'+i+(params.has('newids')?'-'+SESSION:'');if(!levels.has(id))levels.set(id,lvl);const dev=Object.assign(new EventTarget(),{id,name});dev.watchAdvertisements=async()=>{window.__watch=(window.__watch||0)+1;setTimeout(()=>dev.dispatchEvent(new Event('advertisementreceived')),300)};dev.gatt={connected:false,
-    connect:()=>new Promise((r,j)=>setTimeout(()=>{if(params.has('fail')&&/^SPD/.test(name))return j(Object.assign(new Error('GATT Server is disconnected.'),{name:'NetworkError'}));dev.gatt.connected=true;r(server)},500+Math.random()*700)),disconnect(){dev.gatt.connected=false;dev._busy=false}};
+    connect:()=>new Promise((r,j)=>setTimeout(()=>{if(params.has('fail')&&/^SPD/.test(name))return j(Object.assign(new Error('GATT Server is disconnected.'),{name:'NetworkError'}));dev.gatt.connected=true;r(server)},500+Math.random()*700)),disconnect(){dev.gatt.connected=false;dev._busy=false;dev._notif=false}};
     const val=v=>({getUint8:()=>v,buffer:new TextEncoder().encode(v).buffer,byteLength:String(v).length});
     const svc=u=>({uuid:u,getCharacteristic:async c=>{
       if(u===U.battery&&c===U.level&&(params.has('flakyall')||params.has('flaky')&&(dev._fl=(dev._fl||0)+1)<=2)){return {properties:{notify:false},readValue:async()=>{throw Object.assign(new Error('GATT operation failed for unknown reason.'),{name:'NotSupportedError'})}}}
+      if(u===U.battery&&c===U.level&&params.has('notifyonly')){const l=levels.get(id);const ch=Object.assign(new EventTarget(),{properties:{read:true,notify:true},
+        readValue:()=>dev._notif?Promise.resolve({getUint8:()=>l}):new Promise(()=>{}),
+        startNotifications:async()=>{dev._notif=true;return ch},stopNotifications:async()=>{dev._notif=false}});return ch}
       if(u===U.battery&&c===U.level&&params.has('pickonly')){const l=levels.get(id);return {properties:{notify:false},readValue:()=>{if(!dev._picked)return new Promise(()=>{});dev._picked=false;return Promise.resolve({getUint8:()=>l})}}}
       if(u===U.battery&&c===U.level&&(params.has('slow')||params.has('stuck'))){return {properties:{notify:true},startNotifications:async()=>{throw Object.assign(new Error('GATT operation already in progress.'),{name:'NetworkError'})},addEventListener(){},
         readValue:()=>{if(dev._busy)return Promise.reject(Object.assign(new Error('GATT operation already in progress.'),{name:'NetworkError'}));
