@@ -467,7 +467,7 @@ const KINDS={
   other:{label:'Other sensor',color:'#5D6783',icon:'<path d="M7 7l10 10-5 5V2l5 5L7 17"/>'}
 };
 const KIND_ORDER=['hr','speed','power','radar','shifting','trainer','other'];
-const APP_VERSION='2026-12-23g';
+const APP_VERSION='2026-12-23h';
 let LOW=20;const MID=50,HIST_MAX=200,STALE_DAYS=30,OLD_DAYS=7,CONNECT_S=20;
 try{const l=+localStorage.getItem('sbc-low');if([10,20,30].includes(l))LOW=l}catch(e){}
 const isOld=s=>s.checkedAt&&Date.now()-s.checkedAt>OLD_DAYS*86400000;
@@ -712,7 +712,7 @@ function check(rec,device,how){
   queue=p.catch(()=>{});running.set(key,p);return p;
 }
 async function runCheck(rec,device,how){
-  busy.set(rec.id,'Connecting… (up to 20 seconds)');errs.delete(rec.id);render();
+  busy.set(rec.id,rec.pending?(/Second read/.test(how||'')?'Second read to make sure it answers every time (up to a minute)…':'Testing it before saving…'):'Connecting… (up to 20 seconds)');errs.delete(rec.id);render();
   diag=[];t0.v=Date.now();note(`Check "${rec.name}" (${rec.btName||'no Bluetooth name'}), app ${APP_VERSION}, ${navigator.userAgent.match(/(Chrome|Edg|Bluefy)\/[\d.]+/)?.[0]||'browser'}`);
   note(how||'Using the remembered device'+(rec.freshPick?' (flagged to use the list)':''));
   let result='fail';
@@ -770,7 +770,7 @@ async function addSensor(){
   if(isNew){
     rec={id:device.id,btName:device.name||'',name:device.name||'Unnamed sensor',kind:detectKind(device.name,[]),kindSet:false,battery:null,checkedAt:null,addedAt:Date.now(),
       bikeIds:bikes.some(b=>b.id===bikeFilter)?[bikeFilter]:[]};
-    sensors.push(rec);await saveSensor(rec);
+    rec.pending=true;sensors.push(rec);await saveSensor(rec);
   }
   view='sensors';
   let res=await check(rec,device,'Picked from the Bluetooth list (Add sensor)');
@@ -786,6 +786,7 @@ async function addSensor(){
       if(mine.length>1){await DB.del('readings',mine[0].n);readings.splice(readings.indexOf(mine[0]),1);render()}}
   }
   if(!isNew)return toast(`"${rec.name}" is already saved, so its card was updated`);
+  if(rec.pending){delete rec.pending;if(res==='ok'||!isNew)await saveSensor(rec)}
   // All or nothing: a new sensor is only kept if it gave its battery level.
   const twinFirst=rec.btName&&sensors.find(o=>o!==rec&&o.btName===rec.btName);
   if(res!=='ok'&&!twinFirst){
@@ -961,7 +962,7 @@ function sensorCard(rec){
       <button type="button" class="pill primary check" data-act="check" ${b?'disabled':''}>${b?'Checking…':'Check'}</button></div>
     ${b?`<div class="status"><span class="spin" aria-hidden="true"></span>${esc(b)}</div>`:err?`<div class="status err">${esc(err.msg)} <span class="when">(${esc(ago(err.at))})</span>${err.pick?` <button type="button" class="link" data-act="pick">Find it in the Bluetooth list</button>`:''}${err.pickAll?` <button type="button" class="link" data-act="pickall">Show every nearby device</button>`:''}${err.log?`<details class="diag"><summary>Details</summary><pre>${esc(err.log.join('\n'))}</pre><button type="button" class="link" data-act="copylog">Copy details</button></details>`:''}</div>`:''}
     ${!b&&isOld(rec)?`<div class="status old">This reading is ${esc(ago(rec.checkedAt).replace(/ ago$/,''))} old. Check it before you ride.</div>`:''}
-    <div class="meta">${rec.checkedAt?`Checked <b>${esc(ago(rec.checkedAt))}</b>`:'Never read'}${tr?` · ${esc(tr)}`:''} · <span class="reconn">${rec.freshPick?'opens the Bluetooth list (this sensor needs it)':devs.has(rec.id)?'✓ reconnects directly':canRemember()?'opens the Bluetooth list':'pick it once per visit'}</span>${rec.kind==='power'?'<br>Dual-sided meter? Usually shows the main side only.':''}${meta?`<span class="detail"><br>${meta}</span>`:''}${!err&&!b&&okLogs.has(rec.id)?`<details class="diag"><summary>Details of the last check</summary><pre>${esc(okLogs.get(rec.id).join('\n'))}</pre><button type="button" class="link" data-act="copylog">Copy details</button></details>`:''}</div>
+    <div class="meta">${rec.pending?'<b>Not saved yet:</b> it\'s only kept if it gives its battery level twice · ':''}${rec.checkedAt?`Checked <b>${esc(ago(rec.checkedAt))}</b>`:'Never read'}${tr?` · ${esc(tr)}`:''} · <span class="reconn">${rec.freshPick?'opens the Bluetooth list (this sensor needs it)':devs.has(rec.id)?'✓ reconnects directly':canRemember()?'opens the Bluetooth list':'pick it once per visit'}</span>${rec.kind==='power'?'<br>Dual-sided meter? Usually shows the main side only.':''}${meta?`<span class="detail"><br>${meta}</span>`:''}${!err&&!b&&okLogs.has(rec.id)?`<details class="diag"><summary>Details of the last check</summary><pre>${esc(okLogs.get(rec.id).join('\n'))}</pre><button type="button" class="link" data-act="copylog">Copy details</button></details>`:''}</div>
   </div>`;
 }
 
