@@ -467,7 +467,7 @@ const KINDS={
   other:{label:'Other sensor',color:'#5D6783',icon:'<path d="M7 7l10 10-5 5V2l5 5L7 17"/>'}
 };
 const KIND_ORDER=['hr','speed','power','radar','shifting','trainer','other'];
-const APP_VERSION='2026-12-23j';
+const APP_VERSION='2026-12-23k';
 let LOW=20;const MID=50,HIST_MAX=200,STALE_DAYS=30,OLD_DAYS=7,CONNECT_S=20;
 try{const l=+localStorage.getItem('sbc-low');if([10,20,30].includes(l))LOW=l}catch(e){}
 const isOld=s=>s.checkedAt&&Date.now()-s.checkedAt>OLD_DAYS*86400000;
@@ -490,6 +490,7 @@ function detectKind(name,svcs){
 const params=new URLSearchParams(location.search);
 const DEMO=params.has('demo'),MOCK=DEMO||params.has('mock');
 let sensors=[],readings=[],bikes=[],bikeFilter='all',addingBike=false,editingBike=null,removingBike=null,view='sensors',sortBy='battery',showAll=false,histFilter='all';
+const SETTLE_MS=MOCK?300:3000;
 let editing=null,draft=null,removing=null,removeTimer=null;
 const busy=new Map(),errs=new Map(),devs=new Map();
 let BT=MOCK?mockBluetooth():navigator.bluetooth;
@@ -643,7 +644,7 @@ async function readBattery(device,server){
         }catch(e){
           err=e;note('Subscribe/read failed: '+eStr(e));
           note('Resetting the connection');try{device.gatt.disconnect()}catch(x){}await sleep(1200);
-          try{server=await withTimeout(device.gatt.connect(),15000);note('Reconnected')}catch(x){note('Reconnect failed: '+eStr(x))}
+          try{server=await withTimeout(device.gatt.connect(),15000);note('Reconnected');await sleep(SETTLE_MS)}catch(x){note('Reconnect failed: '+eStr(x))}
         }
         continue;
       }
@@ -659,7 +660,7 @@ async function readBattery(device,server){
         // this link fails with "GATT operation already in progress". Drop the link and start fresh.
         if(e&&(e.name==='TimeoutError'||/in progress/i.test(e.message||''))){
           if(i<2){note('Resetting the connection');try{device.gatt.disconnect()}catch(x){}await sleep(1200);
-            try{server=await withTimeout(device.gatt.connect(),15000);note('Reconnected')}catch(x){note('Reconnect failed: '+eStr(x))}}
+            try{server=await withTimeout(device.gatt.connect(),15000);note('Reconnected');await sleep(SETTLE_MS)}catch(x){note('Reconnect failed: '+eStr(x))}}
           continue;
         }
         if(ch.properties&&ch.properties.notify){
@@ -685,17 +686,22 @@ async function readBattery(device,server){
 async function readDevice(device,onWait){
   let server=await connectGatt(device,onWait);
   try{
+    // nRF Connect reads the Magene radar every time, a few seconds after connecting. Give the
+    // sensor a moment to finish its own connection setup before asking it for anything.
+    await sleep(SETTLE_MS);note('Waited '+SETTLE_MS/1000+' s for the connection to settle');
     let svcs=[];
     try{svcs=(await server.getPrimaryServices()).map(s=>s.uuid.toLowerCase());note('Services: '+(svcs.map(u=>UNAME[u]||u.slice(0,8)).join(', ')||'none allowed'))}catch(e){note('Listing services failed: '+eStr(e))}
-    const br=await readBattery(device,server);server=br.server;
-    const level=br.level;
+    // Device info first: it tells us whether the link answers at all before the battery read.
     const info={};
     try{
       const ds=await server.getPrimaryService(U.dis),dec=new TextDecoder();
       for(const [k,u] of [['maker',U.maker],['model',U.model],['firmware',U.fw]]){
-        try{const c=await ds.getCharacteristic(u);const t=dec.decode(await withTimeout(c.readValue(),4000)).replace(/\0+$/,'').trim();if(t)info[k]=t.slice(0,40)}catch(e){}
+        try{const c=await ds.getCharacteristic(u);const t=dec.decode(await withTimeout(c.readValue(),4000)).replace(/\0+$/,'').trim();if(t)info[k]=t.slice(0,40)}catch(e){note(`Device info (${k}) read failed: `+eStr(e))}
       }
-    }catch(e){}
+      note('Device info: '+(Object.values(info).join(' · ')||'nothing'));
+    }catch(e){note('No device info: '+eStr(e))}
+    const br=await readBattery(device,server);server=br.server;
+    const level=br.level;
     return {svcs,level,info,berr:br.err,missing:br.missing};
   }finally{try{device.gatt.disconnect()}catch(e){}}
 }
