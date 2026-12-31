@@ -216,6 +216,9 @@ button:focus-visible,input:focus-visible{outline:3px solid rgba(47,91,234,.45);o
 
 .toolbar{display:flex;flex-wrap:wrap;gap:.5rem;margin-bottom:.8rem}
 .toolbar[hidden]{display:none}
+.pickhint{position:fixed;left:.75rem;right:.75rem;bottom:.9rem;z-index:60;background:#2F5BEA;color:#fff;border-radius:16px;padding:.8rem 1rem;font-weight:600;font-size:.92rem;line-height:1.4;box-shadow:0 10px 30px rgba(0,0,0,.35)}
+.pickhint b{font-weight:800}.pickhint small{display:block;font-weight:500;opacity:.9;margin-top:.25rem}
+.pickhint[hidden]{display:none}
 .addopts{display:flex;flex-wrap:wrap;align-items:center;gap:.4rem .7rem;margin:-.2rem 0 .9rem}
 .addopts .pill{font-size:.85rem;padding:.45rem .8rem}
 .addopts .hint{color:var(--muted);font-size:.8rem;font-weight:500}
@@ -420,6 +423,7 @@ button:focus-visible,input:focus-visible{outline:3px solid rgba(47,91,234,.45);o
   </main>
 
   <div class="toast" id="toast" role="status"></div>
+  <div class="pickhint" id="pickhint" role="status" hidden></div>
 
   <footer class="site-foot">
     <p>&copy; <span id="foot-year">2026</span> stealthcycle &middot; Sensor Battery Check &middot; v<span id="app-ver"></span></p>
@@ -471,7 +475,7 @@ const KINDS={
 };
 const KIND_ORDER=['hr','speed','power','radar','shifting','trainer','other'];
 // Bump with every change that reaches the site: 1.0, 1.1, 1.2 ... (and the cache name in sw.js).
-const APP_VERSION='1.0';
+const APP_VERSION='1.1';
 let LOW=20;const MID=50,HIST_MAX=200,STALE_DAYS=30,OLD_DAYS=7,CONNECT_S=20;
 try{const l=+localStorage.getItem('sbc-low');if([10,20,30].includes(l))LOW=l}catch(e){}
 const isOld=s=>s.checkedAt&&Date.now()-s.checkedAt>OLD_DAYS*86400000;
@@ -740,12 +744,21 @@ async function runCheck(rec,device,how){
   return result;
 }
 
+// The device list is Chrome's own window: a web page can't replace it or change its words
+// ("wants to pair", "Pair"). While it's open, say in the app's words what to tap and what it means.
+async function chooser(opts,name){
+  const h=$('pickhint');
+  h.innerHTML=(name?`<b>Checking ${esc(name)}:</b> tap it in the list, then <b>Pair</b>.`:`<b>Adding a sensor:</b> tap it in the list, then <b>Pair</b>.`)
+    +`<small>"Pair" is Chrome's word. It only lets this app connect and read the battery. Nothing is paired in your phone's Bluetooth settings.</small>`;
+  h.hidden=false;
+  try{return await BT.requestDevice(opts)}finally{h.hidden=true}
+}
 function pickOptions(){return showAll?{acceptAllDevices:true,optionalServices:OPT}:{filters:FILTERS,optionalServices:OPT}}
 
 async function addSensor(){
   const p=bleProblem();if(p&&p[0]==='danger'){toast('Bluetooth isn\'t available in this browser');render();return}
   notAdded=null;let device;
-  try{device=await BT.requestDevice(pickOptions())}
+  try{device=await chooser(pickOptions())}
   catch(e){if(e&&e.name==='NotFoundError'&&!/adapter/i.test(e.message||''))return; toast(errMsg(e));return}
   devs.set(device.id,device);
   let rec=sensors.find(x=>x.id===device.id);
@@ -850,7 +863,7 @@ function pickSaved(rec,showAll){
   const filters=showAll?[]:sensorFilters(rec);
   const mode=filters.length?'narrow':'all';
   const opts=filters.length?{filters,optionalServices:OPT}:{acceptAllDevices:true,optionalServices:OPT};
-  BT.requestDevice(opts).then(async device=>{
+  chooser(opts,rec.name).then(async device=>{
     devs.set(device.id,device);errs.delete(rec.id);
     if(device.id===rec.id){await check(rec,device,'Picked from the Bluetooth list');return}
     const other=sensors.find(x=>x.id===device.id);
