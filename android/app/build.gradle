@@ -1,0 +1,39 @@
+plugins { id 'com.android.application' }
+
+// The signing key is not part of the source. Point SBC_KEYSTORE_PROPS at a file with
+// storeFile, storePassword, keyAlias and keyPassword. Updates only install over an
+// existing copy when they are signed with the same key.
+def props = new Properties()
+def propsPath = System.getenv('SBC_KEYSTORE_PROPS')
+if (propsPath) new File(propsPath).withInputStream { props.load(it) }
+
+android {
+    namespace 'io.github.stealthcycle.sensorbattery'
+    compileSdk 36
+    defaultConfig {
+        applicationId 'io.github.stealthcycle.sensorbattery'
+        minSdk 26
+        targetSdk 36
+        // Raise both with every release. versionName is shown in the app's footer.
+        versionCode 2
+        versionName '1.1'
+    }
+    buildFeatures { buildConfig true }
+    signingConfigs {
+        release {
+            if (propsPath) {
+                storeFile new File(new File(propsPath).parentFile, props.storeFile)
+                storePassword props.storePassword
+                keyAlias props.keyAlias
+                keyPassword props.keyPassword
+            }
+        }
+    }
+    buildTypes { release { minifyEnabled false; if (propsPath) signingConfig signingConfigs.release } }
+    compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }
+    testOptions { unitTests.returnDefaultValues = true }
+}
+dependencies {
+    testImplementation 'junit:junit:4.13.2'
+    testImplementation 'org.mockito:mockito-core:5.20.0'
+}
