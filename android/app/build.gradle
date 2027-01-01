@@ -15,8 +15,8 @@ android {
         minSdk 26
         targetSdk 36
         // Raise both with every release. versionName is shown in the app's footer.
-        versionCode 2
-        versionName '1.1'
+        versionCode 5
+        versionName '1.4'
     }
     buildFeatures { buildConfig true }
     signingConfigs {

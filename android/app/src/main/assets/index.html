@@ -298,6 +298,7 @@ button:focus-visible,input:focus-visible{outline:3px solid rgba(47,91,234,.45);o
 .bikecard{gap:.6rem;padding:.8rem .85rem}
 .bikecard .ghead{padding:0}
 .bline{display:flex;align-items:center;gap:.5rem;width:100%;border:0;border-top:1px solid var(--line);background:none;padding:.5rem .1rem;min-height:2.6rem;font-size:.88rem;font-weight:600;cursor:pointer;text-align:left}
+.bline .ico{width:1.8rem;height:1.8rem}.bline .ico svg{width:.95rem;height:.95rem}
 .bline span{flex:1 1 auto;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .setting{display:flex;flex-wrap:wrap;align-items:center;gap:.5rem;padding:.8rem 0;border-bottom:1px solid var(--line)}
 .setting:first-of-type{padding-top:0}
@@ -375,8 +376,6 @@ button:focus-visible,input:focus-visible{outline:3px solid rgba(47,91,234,.45);o
 
   <main>
     <section class="master" id="view-sensors" aria-label="Sensors">
-      <div class="mhead"><span>Sensors</span><span class="modesw" role="group" aria-label="Sort sensors"><span class="ml">Sort</span><button type="button" data-sort="battery">Battery</button><button type="button" data-sort="name">Name</button><button type="button" data-sort="kind">Type</button></span></div>
-
       <div class="toolbar" id="toolbar"><button type="button" class="pill primary" id="btn-add"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg><span id="add-lbl">Add sensor</span></button><button type="button" class="pill" id="btn-check-all">Check all</button></div>
       <div class="scrollx" id="bikebar" role="group" aria-label="Show sensors for"></div>
       <div class="warns" id="warns" role="status"></div>
@@ -493,7 +492,7 @@ const KINDS={
   hr:{label:'Heart rate',color:'#DC2626',icon:'<path d="M12 20s-7.5-4.6-7.5-10.2A4.3 4.3 0 0 1 12 7a4.3 4.3 0 0 1 7.5 2.8C19.5 15.4 12 20 12 20z"/><path d="M7 12h2.5l1.5-2.5 2 5 1.5-2.5H17"/>'},
   speed:{label:'Speed / cadence',color:'#14935F',icon:'<path d="M4 17a8 8 0 1 1 16 0"/><path d="M12 17l4-5"/>'},
   power:{label:'Power meter',color:'#7A4FD6',icon:'<path d="M13 2 4 14h7l-1 8 9-12h-7z"/>'},
-  radar:{label:'Radar / light',color:'#E8590C',icon:'<path d="M4.5 12a7.5 7.5 0 0 1 15 0"/><path d="M8 12a4 4 0 0 1 8 0"/><circle cx="12" cy="12" r="1.2" fill="currentColor"/><path d="M12 14v6"/>'},
+  radar:{label:'Radar / light',color:'#E8590C',icon:'<path d="M5 20v-4.2l1.8-4.3h10.4l1.8 4.3V20"/><path d="M5 15.8h14M5 20h2.6M16.4 20H19M8 18h.01M16 18h.01"/><path d="M8.8 7.8a4.5 4.5 0 0 1 6.4 0M6.3 5a8 8 0 0 1 11.4 0"/>'},
   shifting:{label:'Shifting (Di2 / AXS)',color:'#2F5BEA',icon:'<circle cx="12" cy="12" r="3.2"/><path d="M12 2.5v3M12 18.5v3M2.5 12h3M18.5 12h3M5.3 5.3l2.1 2.1M16.6 16.6l2.1 2.1M18.7 5.3l-2.1 2.1M7.4 16.6l-2.1 2.1"/>'},
   trainer:{label:'Smart trainer',color:'#0E8C9B',icon:'<circle cx="12" cy="10" r="6"/><circle cx="12" cy="10" r="1.5"/><path d="M12 16v4M6 20h12"/>'},
   other:{label:'Other sensor',color:'#5D6783',icon:'<path d="M7 7l10 10-5 5V2l5 5L7 17"/>'}
@@ -520,12 +519,11 @@ function detectKind(name,svcs){
 // ---------- State ----------
 const params=new URLSearchParams(location.search);
 const DEMO=params.has('demo'),MOCK=DEMO||params.has('mock')||!window.NativeBle;
-let sensors=[],readings=[],bikes=[],bikeFilter='all',addingBike=false,editingBike=null,removingBike=null,view='sensors',sortBy='battery',histFilter='all';
+let sensors=[],readings=[],bikes=[],bikeFilter='all',addingBike=false,editingBike=null,removingBike=null,view='sensors',histFilter='all';
 let openId=null,histShown=30;
 let editing=null,draft=null,removing=null,removeTimer=null;
 const busy=new Map(),errs=new Map();
 let dbKind='indexeddb';
-try{const v=localStorage.getItem('sbc-sort');if(['battery','name','kind'].includes(v))sortBy=v}catch(e){}
 try{bikeFilter=localStorage.getItem('sbc-bike')||'all'}catch(e){}
 const BIKE_ICON='<circle cx="5.5" cy="16.5" r="3.5"/><circle cx="18.5" cy="16.5" r="3.5"/><path d="M5.5 16.5 9 9h7l2.5 7.5M9 9l3.5 7.5H5.5M12 6h3"/>';
 const bikeIdsOf=s=>(s.bikeIds||[]).filter(id=>bikes.some(b=>b.id===id));
@@ -821,11 +819,10 @@ $('sheet').addEventListener('click',e=>{
 });
 
 // ---------- Rendering ----------
+// Lowest battery first; sensors without a reading go last.
 const sorted=()=>{
   const list=[...sensors];
-  if(sortBy==='name')list.sort((a,b)=>a.name.localeCompare(b.name));
-  else if(sortBy==='kind')list.sort((a,b)=>KIND_ORDER.indexOf(a.kind)-KIND_ORDER.indexOf(b.kind)||a.name.localeCompare(b.name));
-  else list.sort((a,b)=>(a.battery??101)-(b.battery??101)||a.name.localeCompare(b.name));
+  list.sort((a,b)=>(a.battery??101)-(b.battery??101)||a.name.localeCompare(b.name));
   return list;
 };
 
@@ -885,13 +882,14 @@ function bikeHead(b,list){
     <div><h2>${esc(b.name)}</h2><p>${lo!=null?`Lowest <b style="color:${levelColor(lo)}">${lo}%</b>`:list.length?'No readings yet':'No sensors yet'}</p></div>
     <span class="gacts">${list.length?'<button type="button" class="pill primary" data-bact="check">Check</button>':''}<button type="button" class="iconbtn" data-bact="rename" aria-label="Rename ${esc(b.name)}"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20h4L19 9l-4-4L4 16z"/><path d="M13.5 6.5l4 4"/></svg></button><button type="button" class="iconbtn${removingBike===b.id?' armed':''}" data-bact="remove" aria-label="${removingBike===b.id?'Tap again to remove ':'Remove '}${esc(b.name)}">${removingBike===b.id?'<b>Remove?</b>':'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v6M14 11v6"/></svg>'}</button></span></div>`;
 }
+function kindIcon(s){const k=KINDS[s.kind]||KINDS.other;return `<i class="ico" style="--kc:${k.color}" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">${k.icon}</svg></i>`}
 function renderBikes(){
   // Typing a name must survive the re-renders a running check causes.
   const typing=document.activeElement&&['bike-name','bike-rename'].includes(document.activeElement.id)?{id:document.activeElement.id,v:document.activeElement.value}:null;
   $('bike-add').innerHTML=addingBike?'':'<button type="button" class="pill primary" data-bact="add">+ Add bike</button>';
   $('bikes').innerHTML=(addingBike?'<div class="card bikecard"><span class="addbike"><input type="text" id="bike-name" maxlength="30" placeholder="Bike name, e.g. Road bike" aria-label="Bike name"><button type="button" class="pill primary" data-bact="add-save">Add</button><button type="button" class="pill" data-bact="add-cancel">Cancel</button></span></div>':'')
     +bikes.map(b=>{const list=sorted().filter(s=>bikeIdsOf(s).includes(b.id));
-      return `<div class="card bikecard">${bikeHead(b,list)}${list.length?`<div>${list.map(s=>`<button type="button" class="bline" data-goto="${esc(s.id)}"><span>${esc(s.name)}</span><b style="color:${levelColor(s.battery)}">${s.battery==null?'–':s.battery+'%'}</b></button>`).join('')}</div>`:'<p class="hint">In the Sensors tab, tap a sensor, then Edit, and tick this bike.</p>'}</div>`}).join('')
+      return `<div class="card bikecard">${bikeHead(b,list)}${list.length?`<div>${list.map(s=>`<button type="button" class="bline" data-goto="${esc(s.id)}">${kindIcon(s)}<span>${esc(s.name)}</span><b style="color:${levelColor(s.battery)}">${s.battery==null?'–':s.battery+'%'}</b></button>`).join('')}</div>`:'<p class="hint">In the Sensors tab, tap a sensor, then Edit, and tick this bike.</p>'}</div>`}).join('')
     +(!bikes.length&&!addingBike?'<p class="gempty">Add your bikes here to see and check their sensors together. A sensor such as a heart rate strap can be on several bikes.</p>':'');
   if(typing&&$(typing.id)){$(typing.id).value=typing.v;$(typing.id).focus()}
   else if(addingBike&&!render.bikeFocused){$('bike-name').focus();scrollTo(0,0)}
@@ -902,7 +900,6 @@ function render(){
   document.querySelectorAll('nav.tabs button').forEach(b=>b.setAttribute('aria-selected',String(b.dataset.view===view)));
   $('view-sensors').hidden=view!=='sensors';for(const v of ['bikes','history','more'])$('view-'+v).hidden=view!==v;
   $('c-sensors').textContent=sensors.length;$('c-bikes').textContent=bikes.length;$('c-history').textContent=readings.length;
-  document.querySelectorAll('[data-sort]').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.sort===sortBy)));
 
   // Warnings
   const w=[];const p=bleProblem();if(p)w.push(p);
@@ -975,7 +972,6 @@ let tt;function toast(m){const t=$('toast');t.textContent=m;t.classList.add('sho
 
 // ---------- Events ----------
 document.querySelectorAll('nav.tabs button').forEach(b=>b.addEventListener('click',()=>{view=b.dataset.view;render();scrollTo(0,0)}));
-document.querySelectorAll('[data-sort]').forEach(b=>b.addEventListener('click',()=>{sortBy=b.dataset.sort;try{localStorage.setItem('sbc-sort',sortBy)}catch(e){}render()}));
 $('btn-add').addEventListener('click',addSensor);
 document.querySelectorAll('[data-low]').forEach(b=>b.addEventListener('click',()=>{LOW=+b.dataset.low;try{localStorage.setItem('sbc-low',LOW)}catch(e){}render();toast(`Sensors at or below ${LOW}% are flagged for charging`)}));
 $('warns').addEventListener('click',async e=>{

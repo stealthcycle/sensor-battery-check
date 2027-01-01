@@ -74,7 +74,7 @@ rep("MOCK=DEMO||params.has('mock')","MOCK=DEMO||params.has('mock')||!window.Nati
 rep(",showAll=false,histFilter",",histFilter")
 cut('const SETTLE_MS=','let openId=null','')
 rep('errs=new Map(),devs=new Map();','errs=new Map();')
-cut('let BT=MOCK','try{const v=localStorage',"let dbKind='indexeddb';\n")
+cut('let BT=MOCK','try{showAll=localStorage',"let dbKind='indexeddb';\n")
 rep("try{showAll=localStorage.getItem('sbc-all')==='1'}catch(e){}\n",'')
 cut('async function requestPersist(){','async function addReading','async function saveSensor(rec){await DB.put(\'sensors\',rec)}\n')
 cut('// ---------- Bluetooth ----------','// ---------- Rendering ----------',ble)
