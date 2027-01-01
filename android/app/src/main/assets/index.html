@@ -298,6 +298,7 @@ button:focus-visible,input:focus-visible{outline:3px solid rgba(47,91,234,.45);o
 .bikecard{gap:.6rem;padding:.8rem .85rem}
 .bikecard .ghead{padding:0}
 .bline{display:flex;align-items:center;gap:.5rem;width:100%;border:0;border-top:1px solid var(--line);background:none;padding:.5rem .1rem;min-height:2.6rem;font-size:.88rem;font-weight:600;cursor:pointer;text-align:left}
+.bline .ico{width:1.8rem;height:1.8rem}.bline .ico svg{width:.95rem;height:.95rem}
 .bline span{flex:1 1 auto;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .setting{display:flex;flex-wrap:wrap;align-items:center;gap:.5rem;padding:.8rem 0;border-bottom:1px solid var(--line)}
 .setting:first-of-type{padding-top:0}
@@ -881,13 +882,14 @@ function bikeHead(b,list){
     <div><h2>${esc(b.name)}</h2><p>${lo!=null?`Lowest <b style="color:${levelColor(lo)}">${lo}%</b>`:list.length?'No readings yet':'No sensors yet'}</p></div>
     <span class="gacts">${list.length?'<button type="button" class="pill primary" data-bact="check">Check</button>':''}<button type="button" class="iconbtn" data-bact="rename" aria-label="Rename ${esc(b.name)}"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20h4L19 9l-4-4L4 16z"/><path d="M13.5 6.5l4 4"/></svg></button><button type="button" class="iconbtn${removingBike===b.id?' armed':''}" data-bact="remove" aria-label="${removingBike===b.id?'Tap again to remove ':'Remove '}${esc(b.name)}">${removingBike===b.id?'<b>Remove?</b>':'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v6M14 11v6"/></svg>'}</button></span></div>`;
 }
+function kindIcon(s){const k=KINDS[s.kind]||KINDS.other;return `<i class="ico" style="--kc:${k.color}" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">${k.icon}</svg></i>`}
 function renderBikes(){
   // Typing a name must survive the re-renders a running check causes.
   const typing=document.activeElement&&['bike-name','bike-rename'].includes(document.activeElement.id)?{id:document.activeElement.id,v:document.activeElement.value}:null;
   $('bike-add').innerHTML=addingBike?'':'<button type="button" class="pill primary" data-bact="add">+ Add bike</button>';
   $('bikes').innerHTML=(addingBike?'<div class="card bikecard"><span class="addbike"><input type="text" id="bike-name" maxlength="30" placeholder="Bike name, e.g. Road bike" aria-label="Bike name"><button type="button" class="pill primary" data-bact="add-save">Add</button><button type="button" class="pill" data-bact="add-cancel">Cancel</button></span></div>':'')
     +bikes.map(b=>{const list=sorted().filter(s=>bikeIdsOf(s).includes(b.id));
-      return `<div class="card bikecard">${bikeHead(b,list)}${list.length?`<div>${list.map(s=>`<button type="button" class="bline" data-goto="${esc(s.id)}"><span>${esc(s.name)}</span><b style="color:${levelColor(s.battery)}">${s.battery==null?'–':s.battery+'%'}</b></button>`).join('')}</div>`:'<p class="hint">In the Sensors tab, tap a sensor, then Edit, and tick this bike.</p>'}</div>`}).join('')
+      return `<div class="card bikecard">${bikeHead(b,list)}${list.length?`<div>${list.map(s=>`<button type="button" class="bline" data-goto="${esc(s.id)}">${kindIcon(s)}<span>${esc(s.name)}</span><b style="color:${levelColor(s.battery)}">${s.battery==null?'–':s.battery+'%'}</b></button>`).join('')}</div>`:'<p class="hint">In the Sensors tab, tap a sensor, then Edit, and tick this bike.</p>'}</div>`}).join('')
     +(!bikes.length&&!addingBike?'<p class="gempty">Add your bikes here to see and check their sensors together. A sensor such as a heart rate strap can be on several bikes.</p>':'');
   if(typing&&$(typing.id)){$(typing.id).value=typing.v;$(typing.id).focus()}
   else if(addingBike&&!render.bikeFocused){$('bike-name').focus();scrollTo(0,0)}
